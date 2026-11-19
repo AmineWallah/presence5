@@ -9,12 +9,13 @@ from dataclasses import dataclass
 from PySide6.QtCore import QSettings, QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu,
-    QPushButton, QSpinBox, QSystemTrayIcon, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QComboBox, QFormLayout, QFrame, QHBoxLayout, QLabel,
+    QLineEdit, QMenu, QPushButton, QSpinBox, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
 from discord_ipc import default_discord_path
-from main import PAYLOAD_PORT, PresenceClient
+from artwork import KINDS as ART_KINDS
+from main import CONSOLE_IMAGE, MENU_TEXT, PAYLOAD_PORT, PresenceClient
 
 log = logging.getLogger(__name__)
 
@@ -31,6 +32,8 @@ class Snapshot:
     name: str | None
     image_url: str | None
     started_at: int | None
+    in_menu: bool
+    art_warning: str | None
 
 
 class Worker(QThread):
@@ -39,20 +42,29 @@ class Worker(QThread):
     updated = Signal(object)        # a Snapshot, after every poll
     cover_loaded = Signal(str, bytes)  # image URL, image bytes (empty if it failed)
 
-    def __init__(self, host: str, discord_path: str | None, interval: int):
+    def __init__(self, host: str, discord_path: str | None, interval: int,
+                 show_menu: bool, sgdb_key: str | None, art_kind: str):
         super().__init__()
         self.host = host
         self.discord_path = discord_path
         self.interval = interval
+        self.show_menu = show_menu
+        self.sgdb_key = sgdb_key
+        self.art_kind = art_kind
 
     def run(self) -> None:
-        client = PresenceClient(self.host, PAYLOAD_PORT, self.discord_path)
+        client = PresenceClient(self.host, PAYLOAD_PORT, self.discord_path,
+                                show_menu=self.show_menu, sgdb_key=self.sgdb_key,
+                                art_kind=self.art_kind)
         last_image_url = None
         try:
             while not self.isInterruptionRequested():
                 client.step()
 
-                image_url = client.title.image_url if client.title else None
+                if client.in_menu:
+                    image_url = CONSOLE_IMAGE
+                else:
+                    image_url = client.title.image_url if client.title else None
                 self.updated.emit(Snapshot(
                     console_reachable=client.console_reachable,
                     discord_connected=client.discord_connected,
@@ -60,6 +72,8 @@ class Worker(QThread):
                     name=(client.title.name if client.title else client.title_id),
                     image_url=image_url,
                     started_at=client.started_at,
+                    in_menu=client.in_menu,
+                    art_warning=client.art_warning,
                 ))
 
                 if image_url != last_image_url:
@@ -138,10 +152,31 @@ class MainWindow(QWidget):
         self.interval_input.setSuffix(" s")
         self.interval_input.setValue(self.settings.value("interval", 5, int))
 
+        self.menu_input = QCheckBox("Show \u201cBrowsing the menu\u201d on the home screen")
+        self.menu_input.setChecked(self.settings.value("show_menu", True, bool))
+
+        self.sgdb_input = QLineEdit(self.settings.value("sgdb_key", "", str))
+        self.sgdb_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self.sgdb_input.setPlaceholderText("Optional: SteamGridDB API key")
+        self.sgdb_input.setToolTip(
+            "Game logos and icons from SteamGridDB. Get a free key at "
+            "steamgriddb.com/profile/preferences/api. Leave empty to use store covers.")
+
+        self.art_input = QComboBox()
+        for kind in ART_KINDS:
+            self.art_input.addItem(kind.capitalize(), kind)
+        self.art_input.setCurrentIndex(
+            max(0, self.art_input.findData(self.settings.value("art_kind", "logo", str))))
+        self.art_input.setToolTip("Which SteamGridDB picture to show. Icons and covers are "
+                                  "square, so they fill Discord's image box best.")
+
         form = QFormLayout()
         form.addRow("PS5 IP address", self.ip_input)
         form.addRow("Discord path", self.discord_input)
         form.addRow("Refresh every", self.interval_input)
+        form.addRow("Artwork key", self.sgdb_input)
+        form.addRow("Artwork type", self.art_input)
+        form.addRow("", self.menu_input)
 
         self.error_label = QLabel()
         self.error_label.setStyleSheet(f"color: {RED};")
@@ -287,10 +322,16 @@ class MainWindow(QWidget):
 
         discord_path = self.discord_input.text().strip() or None  # None = auto-detect
         interval = self.interval_input.value()
+        show_menu = self.menu_input.isChecked()
+        sgdb_key = self.sgdb_input.text().strip() or None
+        art_kind = self.art_input.currentData()
 
         self.settings.setValue("ps5_ip", host)
         self.settings.setValue("discord_path", self.discord_input.text().strip())
         self.settings.setValue("interval", interval)
+        self.settings.setValue("show_menu", show_menu)
+        self.settings.setValue("sgdb_key", sgdb_key or "")
+        self.settings.setValue("art_kind", art_kind)
 
         self.error_label.hide()
         self.set_inputs_enabled(False)
@@ -298,7 +339,7 @@ class MainWindow(QWidget):
         self.set_status(self.console_status, GREY, "Console: connecting…")
         self.set_status(self.discord_status, GREY, "Discord: connecting…")
 
-        self.worker = Worker(host, discord_path, interval)
+        self.worker = Worker(host, discord_path, interval, show_menu, sgdb_key, art_kind)
         self.worker.updated.connect(self.on_updated)
         self.worker.cover_loaded.connect(self.on_cover_loaded)
         self.worker.finished.connect(self.on_worker_finished)
@@ -340,6 +381,24 @@ class MainWindow(QWidget):
             self.set_status(self.discord_status, RED, "Discord: not reachable. Is it open?")
 
         self.started_at = snap.started_at
+
+        if snap.art_warning:
+            self.show_error(f"Artwork: {snap.art_warning}. Using store covers.")
+        else:
+            self.error_label.hide()
+
+        if snap.in_menu:
+            if self.tray is not None:
+                self.tray.setToolTip(f"presence5: {MENU_TEXT}")
+            self.game_name.setText(MENU_TEXT)
+            self.game_id.hide()
+            self.elapsed.show()
+            self.refresh_elapsed()
+            if snap.image_url != self.shown_image_url:
+                self.shown_image_url = None
+                self.cover.setPixmap(QPixmap())
+                self.cover.setText("…")
+            return
 
         if snap.title_id is None:
             self.show_no_game("Console is offline" if not snap.console_reachable
@@ -413,7 +472,8 @@ class MainWindow(QWidget):
             self.tray_toggle_action.setEnabled(self.button.isEnabled())
 
     def set_inputs_enabled(self, enabled: bool) -> None:
-        for widget in (self.ip_input, self.discord_input, self.interval_input):
+        for widget in (self.ip_input, self.discord_input, self.interval_input,
+                       self.menu_input, self.sgdb_input, self.art_input):
             widget.setEnabled(enabled)
 
     @staticmethod

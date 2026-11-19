@@ -64,6 +64,14 @@ Settings > Activity Privacy.
 Enter your PS5's IP address and press **Start**. The game you are playing shows up in the window
 and on your Discord profile within a few seconds.
 
+The other settings are optional:
+
+| Setting | What it does |
+| --- | --- |
+| Artwork key | A [SteamGridDB](https://www.steamgriddb.com) API key, for game logos and icons. See [Game artwork](#game-artwork). |
+| Artwork type | Which SteamGridDB picture to show: **Logo**, **Icon** or **Cover**. |
+| Show "Browsing the menu" | When ticked, Discord shows *Playing PlayStation 5 / Browsing the menu* while you are on the home screen. Untick it to show nothing there. |
+
 Closing the window sends the client to the system tray, where it keeps running. Click the tray
 icon to bring the window back, or right-click it and choose **Quit** to exit.
 
@@ -82,6 +90,9 @@ presence5-cli.exe <PS5_IP>
 | --- | --- |
 | `-i`, `--interval SECONDS` | How often to ask the console for its state. Default: 5. |
 | `-d`, `--discord PATH` | Path to Discord's IPC socket or pipe, if it is not found automatically. |
+| `--no-menu` | Show nothing on Discord while the console is on the home screen. |
+| `--sgdb-key KEY` | SteamGridDB API key for game artwork. Can also be set with the `SGDB_API_KEY` environment variable. |
+| `--art {logo,icon,cover}` | Which SteamGridDB picture to show. Default: `logo`. |
 | `-v`, `--verbose` | Print debug output. Useful when reporting an issue. |
 
 Press Ctrl+C to stop it.
@@ -122,6 +133,30 @@ uv run pyinstaller --onefile --name presence5-cli client/main.py
 Executables are built for the system you run the build on, so the Windows ones have to be built
 on Windows and the Linux ones on Linux.
 
+## How it looks on Discord
+
+| Console state | Discord card | Member list |
+| --- | --- | --- |
+| In a game | **PlayStation 5**, the game's name under it, the game's artwork with a small PlayStation logo, and the time played | Playing *game name* |
+| On the home screen | **PlayStation 5**, *Browsing the menu*, the PlayStation logo, and the time since you left your last game | Playing PlayStation 5 |
+| Off, or the payload is not running | Nothing | Nothing |
+
+The menu timer starts when the client first sees the home screen, so if you start the client while
+already on the home screen, it counts from then.
+
+## Game artwork
+
+With no key set, the client shows the game's cover from the PlayStation Store, as described below.
+
+For the game's actual logo or icon, get a free API key from
+[SteamGridDB](https://www.steamgriddb.com/profile/preferences/api) (you need a Steam account to sign
+in) and enter it as the artwork key. The client then looks the game up by name and uses the
+best-voted picture of the type you picked. If SteamGridDB has nothing for a game, or the key is
+wrong, it falls back to the store cover, and the GUI says so.
+
+Discord shows the large image in a square, so **Icon** and **Cover** fill it best. Logos are usually
+wide; if Discord crops yours badly, switch to Icon.
+
 ## How the titles are resolved
 
 The payload only knows a game's title ID, such as `PPSA17221` or `CUSA00900`. The client turns
@@ -133,6 +168,9 @@ that into a name and a cover image by trying these sources in order:
 2. **Sony's title metadata service, looked up by title ID.** This covers PS4 games, which have no
    `param.json`.
 3. **The title ID on its own,** if neither of the above returns anything.
+
+When a SteamGridDB key is set, the name found in step 1 or 2 is then used to look up the game's
+artwork there, replacing the store cover when a match is found.
 
 Results are remembered while the client is running, so each game is only looked up once.
 
@@ -147,6 +185,9 @@ them.
 - [etaHEN](https://github.com/etaHEN/etaHEN) by LightningMods, whose Discord RPC server this
   payload's game detection is based on.
 - [PS5 Payload Manager](https://github.com/itsPLK/ps5-payload-manager) by itsPLK.
+- [SteamGridDB](https://www.steamgriddb.com) for game artwork.
+- PlayStation logo from [dashboard-icons](https://github.com/homarr-labs/dashboard-icons)
+  (Apache 2.0).
 
 ## License
 

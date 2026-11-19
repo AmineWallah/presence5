@@ -1,6 +1,8 @@
 from ps5 import fetch_state, GameState, ConsoleUnreachable, fetch_param
 from titles import TitleInfo, title_from_param, lookup_ps4_title
+from artwork import find_artwork, ArtworkError, KINDS as ART_KINDS
 from discord_ipc import DiscordIPC, DiscordUnavailable, APP_ID, default_discord_path
+import os
 import time
 import logging
 import argparse
@@ -10,21 +12,38 @@ log = logging.getLogger(__name__)
 
 PAYLOAD_PORT = 8000  # Fixed in the PS5 payload
 
+# What Discord shows as the activity's title, above the game's name.
+CONSOLE_NAME = "PlayStation 5"
+# PlayStation logo from the dashboard-icons collection (Apache 2.0), served by jsDelivr.
+CONSOLE_IMAGE = "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/playstation.png"
+MENU_TEXT = "Browsing the menu"
+
+# Discord's status_display_type: which line the member list shows after "Playing".
+SHOW_NAME, SHOW_STATE, SHOW_DETAILS = 0, 1, 2
+
+_UNSET = object()  # "nothing polled yet", so the first answer always counts as a change
+
 
 class PresenceClient:
-    def __init__(self, host: str, port: int, discord_path: str | None = None):
+    def __init__(self, host: str, port: int, discord_path: str | None = None,
+                 show_menu: bool = True, sgdb_key: str | None = None, art_kind: str = "logo"):
         self.host = host
         self.port = port
+        self.show_menu = show_menu
+        self.sgdb_key = sgdb_key or None
+        self.art_kind = art_kind
         self.ipc = DiscordIPC(APP_ID, discord_path)
-        self.previous_id = None
+        self.previous_id = _UNSET
         self.desired = None
         self.synced = False
         self.discord_down = False
         self.title_cache = {}
+        self.art_warning: str | None = None  # last SteamGridDB problem, for the GUI
 
         self.title_id: str | None = None
         self.title: TitleInfo | None = None
-        self.started_at: int | None = None  # Unix time the game started
+        self.started_at: int | None = None  # Unix time the game (or menu) started
+        self.in_menu = False
 
     @property
     def console_reachable(self) -> bool:
@@ -55,6 +74,19 @@ class PresenceClient:
             info = lookup_ps4_title(title_id)
             source = "metadata service"
 
+        # 3. Artwork from SteamGridDB, when a key is set. Needs the name from above.
+        if info is not None and self.sgdb_key:
+            try:
+                art = find_artwork(info.name, self.sgdb_key, self.art_kind)
+                self.art_warning = None
+            except ArtworkError as e:
+                log.warning("%s; using the store cover instead", e)
+                self.art_warning = str(e)
+                art = None
+            if art:
+                info = TitleInfo(name=info.name, image_url=art)
+                source += f" + SteamGridDB {self.art_kind}"
+
         self.title_cache[title_id] = info
 
         if info is None:
@@ -75,15 +107,21 @@ class PresenceClient:
                     log.info("game started: %s (%s, elapsed %ss)",
                              info.name if info else state.title_id, state.title_id, state.elapsed)
                     self.desired = build_activity(state, info)
-                    self.synced = False
                     self.title_id = state.title_id
                     self.title = info
                     self.started_at = self.desired["timestamps"]["start"]
+                    self.in_menu = False
                 else:
-                    log.info("console idle, clearing presence")
-                    self.desired = None
-                    self.synced = False
                     self._clear_game()
+                    if self.show_menu:
+                        log.info("console on the home screen")
+                        self.desired = build_menu_activity(int(time.time()))
+                        self.started_at = self.desired["timestamps"]["start"]
+                        self.in_menu = True
+                    else:
+                        log.info("console idle, clearing presence")
+                        self.desired = None
+                self.synced = False
                 self.previous_id = current_id
 
         except ConsoleUnreachable:
@@ -120,20 +158,49 @@ class PresenceClient:
         self.title_id = None
         self.title = None
         self.started_at = None
+        self.in_menu = False
 
     def close(self) -> None:
         self.ipc.close()
 
 
 def build_activity(state: GameState, info: TitleInfo | None) -> dict:
+    """In a game: "PlayStation 5" as the title, the game's name under it.
+
+    The member list still reads "Playing <game>", because status_display_type
+    points it at the details line.
+    """
+    game = info.name if info else state.title_id
     activity = {
-        "name": info.name if info else state.title_id,
+        "type": 0,
+        "name": CONSOLE_NAME,
+        "details": game,
+        "status_display_type": SHOW_DETAILS,
         "timestamps": {"start": int(time.time()) - state.elapsed},
+        "assets": {"small_image": CONSOLE_IMAGE, "small_text": CONSOLE_NAME},
     }
     if info and info.image_url:
-        activity["assets"] = {"large_image": info.image_url}
+        activity["assets"]["large_image"] = info.image_url
+        activity["assets"]["large_text"] = game
+    else:
+        # No artwork: put the console logo in the big slot instead.
+        activity["assets"] = {"large_image": CONSOLE_IMAGE, "large_text": CONSOLE_NAME}
 
     log.debug("built activity: %s", activity)
+    return activity
+
+
+def build_menu_activity(since: int) -> dict:
+    """On the home screen: "Playing PlayStation 5 / Browsing the menu"."""
+    activity = {
+        "type": 0,
+        "name": CONSOLE_NAME,
+        "details": MENU_TEXT,
+        "status_display_type": SHOW_NAME,
+        "timestamps": {"start": since},
+        "assets": {"large_image": CONSOLE_IMAGE, "large_text": CONSOLE_NAME},
+    }
+    log.debug("built menu activity: %s", activity)
     return activity
 
 
@@ -171,6 +238,12 @@ def main():
                              f"(usually {default_discord_path()})".replace('%', '%%'))
     parser.add_argument('--interval', '-i', type=positive_seconds, default=5,
                         help="Activity refresh interval in seconds (default: %(default)s)")
+    parser.add_argument('--no-menu', action='store_true',
+                        help="Show nothing on Discord while the console is on the home screen")
+    parser.add_argument('--sgdb-key', default=os.environ.get("SGDB_API_KEY"), metavar='KEY',
+                        help="SteamGridDB API key, for game artwork (or set SGDB_API_KEY)")
+    parser.add_argument('--art', choices=ART_KINDS, default="logo",
+                        help="Which SteamGridDB picture to show (default: %(default)s)")
     parser.add_argument('--verbose', '-v', action='store_true', help="Enable verbose logging")
 
     args = parser.parse_args()
@@ -181,7 +254,8 @@ def main():
         datefmt="%H:%M:%S",
     )
 
-    client = PresenceClient(args.ps5_ip, PAYLOAD_PORT, args.discord)
+    client = PresenceClient(args.ps5_ip, PAYLOAD_PORT, args.discord,
+                            show_menu=not args.no_menu, sgdb_key=args.sgdb_key, art_kind=args.art)
     try:
         while True:
             client.step()
