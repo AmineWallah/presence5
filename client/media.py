@@ -171,6 +171,8 @@ def _unescape(name: str) -> str:
 def parse_disc_title(raw: str, from_label: bool = False) -> DiscTitle:
     name = _unescape(raw)
     name = re.sub(r"[™®©]", "", name)
+    if "_" in name and " " not in name.strip():
+        from_label = True  # a title written like a label: "DEXTER_S1D3"
     if from_label:
         name = re.sub(r"[_.]+", " ", name)
 
