@@ -2,7 +2,7 @@
 import json
 import logging
 import socket
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 log = logging.getLogger(__name__)
 
@@ -67,6 +67,7 @@ class DiscInfo:
     name: str | None = None   # from the Blu-ray's own metadata, if it has any
     duration: int | None = None  # seconds, the longest playlist on the Blu-ray
     label: str | None = None     # the disc's volume name, e.g. "THE_BACKROOMS"
+    items: list = field(default_factory=list)  # main feature's clips: (clip, in, out), 45 kHz
     raw: str = ""                # the payload's whole answer, for the log
 
 
@@ -93,10 +94,49 @@ def fetch_disc(host: str, port: int = 8000, debug: bool = False) -> DiscInfo | N
             info.duration = int(value) or None
         elif info and key == "LABEL" and value:
             info.label = value
+        elif info and key == "ITEM":
+            parts = value.split()
+            if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
+                info.items.append((parts[0], int(parts[1]), int(parts[2])))
     if info:
         info.raw = data
     log.debug("DISC reply: %r -> %s", data, info)
     return info
+
+
+@dataclass
+class StreamRead:
+    clip: str     # "00800" for BDMV/STREAM/00800.m2ts
+    offset: int   # how far the player has read into it
+    size: int
+    pid: int
+
+
+def fetch_position(host: str, port: int = 8000) -> list[StreamRead] | None:
+    """Which Blu-ray stream files the console is reading.
+
+    None when the payload can't tell (an older payload, or the console won't
+    show other processes' open files); an empty list when nothing is being read.
+    """
+    try:
+        with socket.create_connection((host, port), timeout=5) as sock:
+            sock.sendall(b"POSDEBUG\n")
+            data = sock.makefile("r", encoding="utf-8", errors="replace").read()
+    except OSError as e:
+        raise ConsoleUnreachable from e
+    reads, readable = [], 0
+    for line in data.splitlines()[1:]:
+        key, _, value = line.partition(" ")
+        parts = value.split()
+        if key == "STREAM" and len(parts) == 4 and all(p.lstrip("-").isdigit() for p in parts[1:]):
+            reads.append(StreamRead(parts[0], int(parts[1]), int(parts[2]), int(parts[3])))
+        elif key == "PROBE" and "readable" in parts:
+            i = parts.index("readable")
+            readable = int(parts[i + 1]) if i + 1 < len(parts) and parts[i + 1].isdigit() else 0
+    log.debug("POS reply: %r", data)
+    if not reads and readable == 0:
+        return None
+    return reads
 
 
 if __name__ == "__main__":

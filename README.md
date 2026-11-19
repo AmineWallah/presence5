@@ -202,12 +202,15 @@ When the PS5's disc player (`NPXS40140`) is open, the client asks the payload ab
 - **Name.** Most commercial Blu-rays carry their title in `BDMV/META/DL/bdmt_*.xml`. The client
   tidies it ("THE BACKROOMS [Blu-ray]" becomes "The Backrooms") and shows it as *Watching The
   Backrooms*. Discs without that file show as *Blu-ray*; DVDs show as *DVD*.
-- **Poster.** The name is looked up in Apple's iTunes catalogue (no key needed), which has posters
-  for movies and TV seasons.
-- **Progress bar.** The movie's length is the longest playlist on the disc. The bar runs from when
-  the disc player opened to that length later. The console doesn't say where playback actually
-  is, so trailers, menus, pausing and skipping make the bar drift; it disappears once the
-  estimated end has passed. Turn it off with the setting or `--no-progress`.
+- **Progress bar.** The movie's length is the longest playlist on the disc. While it plays, the
+  payload checks which of the disc's video files the player is reading and how far into it, and
+  the client turns that into a position in the movie. So the card says *In the disc menu* during
+  menus and trailers, starts the bar when the movie starts, shows *Paused at 1:04:10* when you
+  pause, and moves the bar when you skip. Within one video file the position is worked out from
+  how much of the file has been read, so it can be a minute or two off. If the console won't say
+  which files are being read, the bar falls back to counting from when the disc player opened.
+  Turn it off with the setting or `--no-progress`.
+- **Poster.** Apple's iTunes catalogue first, then the film's Wikipedia article.
 
 If the disc isn't mounted anywhere the payload can see, it reads the files straight off the drive
 (`/dev/cd0`), and failing that uses the disc's volume name ("THE_BACKROOMS" becomes "The
@@ -273,7 +276,7 @@ them.
 - [ps2-covers](https://github.com/xlenore/ps2-covers) by xlenore, for PS2 covers.
 - [ps5-homebrew-catalog](https://github.com/darkxex/ps5-homebrew-catalog) by darkxex, for homebrew
   icons.
-- Posters from Apple's [iTunes Search API](https://performance-partners.apple.com/search-api).
+- Posters from Apple's [iTunes Search API](https://performance-partners.apple.com/search-api) and Wikipedia.
 - Fallback PlayStation logo from [dashboard-icons](https://github.com/homarr-labs/dashboard-icons)
   (Apache 2.0).
 

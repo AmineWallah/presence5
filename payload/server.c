@@ -34,7 +34,7 @@ int notify(const char* message)
 }
 
 static void send_disc_info(int client, bool debug) {
-    static char out[8192];
+    static char out[16384];
     disc_info(out, sizeof(out), debug);
     send(client, out, strlen(out), MSG_NOSIGNAL);
 }
@@ -172,6 +172,10 @@ int main(void) {
                         fclose(f);
                     }
 
+                } else if (strncmp(cmd, "POSDEBUG", 8) == 0 || strncmp(cmd, "POS", 3) == 0) {
+                    static char out[4096];
+                    disc_position(out, sizeof(out), cmd[3] == 'D');
+                    send(client, out, strlen(out), MSG_NOSIGNAL);
                 } else if (strncmp(cmd, "DISCDEBUG", 9) == 0) {
                     send_disc_info(client, true);
                 } else if (strncmp(cmd, "DISC", 4) == 0) {

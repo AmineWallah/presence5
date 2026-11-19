@@ -470,6 +470,11 @@ class MainWindow(QWidget):
     def refresh_elapsed(self) -> None:
         if self.started_at is not None:
             self.elapsed.setText(format_elapsed(int(time.time()) - self.started_at))
+        elif self.worker is not None and self.title_known():
+            self.elapsed.setText("Paused")
+
+    def title_known(self) -> bool:
+        return bool(self.game_name.text()) and self.game_id.isVisible()
 
     # --- Small helpers ---------------------------------------------------
 

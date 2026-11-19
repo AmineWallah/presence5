@@ -19,6 +19,10 @@
 #include <sys/stat.h>
 #include <sys/param.h>
 #include <sys/mount.h>
+#ifndef HOST_TEST
+#include <sys/sysctl.h>
+#include <sys/user.h>
+#endif
 
 #include "disc.h"
 
@@ -80,8 +84,19 @@ static bool xml_name(const char* xml, char* out, size_t out_size) {
     return true;
 }
 
-// Length of one .mpls playlist in seconds: the sum of its play items.
-static long mpls_seconds(const uint8_t* buf, size_t n) {
+#define MAX_ITEMS 200
+
+typedef struct {
+    char clip[6];      // "00800" for BDMV/STREAM/00800.m2ts
+    uint32_t in, out;  // 45 kHz
+} play_item;
+
+// Length of one .mpls playlist in seconds: the sum of its play items. With
+// items, also lists them (up to max).
+static long mpls_parse(const uint8_t* buf, size_t n, play_item* items_out, int max, int* count) {
+    if (count) {
+        *count = 0;
+    }
     if (n < 20 || memcmp(buf, "MPLS", 4) != 0) {
         return 0;
     }
@@ -101,6 +116,13 @@ static long mpls_seconds(const uint8_t* buf, size_t n) {
         uint32_t out = be32(buf + pos + 18);
         if (out > in) {
             ticks += out - in;
+        }
+        if (items_out && count && *count < max) {
+            play_item* it = &items_out[(*count)++];
+            memcpy(it->clip, buf + pos + 2, 5);
+            it->clip[5] = '\0';
+            it->in = in;
+            it->out = out;
         }
         pos += 2 + (size_t)len;
     }
@@ -525,6 +547,9 @@ typedef struct {
     size_t name_size;
     bool found;
     long best;
+    char best_name[64];
+    play_item items[MAX_ITEMS];
+    int nitems;
 } scan_ctx;
 
 static void try_bdmt(disc_t* d, const char* path, void* ctx) {
@@ -542,14 +567,19 @@ static void try_bdmt(disc_t* d, const char* path, void* ctx) {
 static void try_mpls(disc_t* d, const char* path, void* ctx) {
     scan_ctx* s = ctx;
     long n = read_file(d, path, s->buf, MAX_FILE);
-    long secs = n > 0 ? mpls_seconds(s->buf, (size_t)n) : 0;
+    long secs = n > 0 ? mpls_parse(s->buf, (size_t)n, NULL, 0, NULL) : 0;
     if (secs > s->best && secs <= MAX_FEATURE) {
         s->best = secs;
+        mpls_parse(s->buf, (size_t)n, s->items, MAX_ITEMS, &s->nitems);
+        const char* slash = strrchr(path, '/');
+        snprintf(s->best_name, sizeof(s->best_name), "%s", slash ? slash + 1 : path);
     }
 }
 
 static void describe_bd(disc_t* d, char* out, size_t out_size) {
-    scan_ctx s = {malloc(MAX_FILE), NULL, 0, false, 0};
+    static scan_ctx s;
+    memset(&s, 0, sizeof(s));
+    s.buf = malloc(MAX_FILE);
     if (s.buf == NULL) {
         append(out, out_size, "TYPE BD%s\n", "", 0);
         return;
@@ -570,6 +600,13 @@ static void describe_bd(disc_t* d, char* out, size_t out_size) {
     }
     if (s.best > 0) {
         append(out, out_size, "DURATION%s %ld\n", "", s.best);
+        append(out, out_size, "PLAYLIST %s\n", s.best_name, 0);
+        // The main feature's clips, for working out where playback is.
+        for (int i = 0; i < s.nitems; i++) {
+            char line[64];
+            snprintf(line, sizeof(line), "%s %u %u", s.items[i].clip, s.items[i].in, s.items[i].out);
+            append(out, out_size, "ITEM %s\n", line, 0);
+        }
     }
 }
 
@@ -700,3 +737,178 @@ void disc_info(char* out, size_t out_size, bool debug) {
     }
     close(fd);
 }
+
+// ---------------------------------------------------------------------------
+// Where playback is: which stream file the player is reading, and how far in.
+//
+// The kernel lists each process's open files with their read offsets
+// (kern.proc.filedesc). The Blu-ray player reads BDMV/STREAM/<clip>.m2ts, so
+// its offset in that file says roughly how far into the clip it is.
+
+typedef struct {
+    char clip[6];
+    uint64_t size;
+} stream_file;
+
+static int stream_sizes(stream_file* out, int max) {
+    const char* roots[] = {"/mnt/disc", "/mnt/sandbox/NPXS40140_000/disc"};
+    for (size_t r = 0; r < sizeof(roots) / sizeof(roots[0]); r++) {
+        char dir[256];
+        snprintf(dir, sizeof(dir), "%s/BDMV/STREAM", roots[r]);
+        DIR* dh = opendir(dir);
+        if (dh == NULL) {
+            continue;
+        }
+        int n = 0;
+        struct dirent* e;
+        while (n < max && (e = readdir(dh)) != NULL) {
+            if (!ends_with(e->d_name, ".m2ts") || strlen(e->d_name) < 10) {
+                continue;
+            }
+            char path[512];
+            struct stat st;
+            snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+            if (stat(path, &st) == 0 && st.st_size > 0) {
+                memcpy(out[n].clip, e->d_name, 5);
+                out[n].clip[5] = '\0';
+                out[n].size = (uint64_t)st.st_size;
+                n++;
+            }
+        }
+        closedir(dh);
+        return n;
+    }
+    return 0;
+}
+
+#ifndef HOST_TEST
+static void* sysctl_alloc(int* mib, u_int len_mib, size_t* len) {
+    *len = 0;
+    if (sysctl(mib, len_mib, NULL, len, NULL, 0) != 0 || *len == 0) {
+        return NULL;
+    }
+    *len += *len / 4 + 4096;
+    void* buf = malloc(*len);
+    if (buf && sysctl(mib, len_mib, buf, len, NULL, 0) != 0) {
+        free(buf);
+        return NULL;
+    }
+    return buf;
+}
+
+// Clip name from a path such as ".../BDMV/STREAM/00800.m2ts".
+static bool clip_from_path(const char* path, char clip[6]) {
+    const char* base = strrchr(path, '/');
+    if (base == NULL || !ends_with(path, ".m2ts") || strlen(base + 1) < 10) {
+        return false;
+    }
+    const char* stream = strstr(path, "/STREAM/");
+    if (stream == NULL) {
+        stream = strstr(path, "/stream/");
+    }
+    if (stream == NULL) {
+        return false;
+    }
+    memcpy(clip, base + 1, 5);
+    clip[5] = '\0';
+    return true;
+}
+
+void disc_position(char* out, size_t out_size, bool debug) {
+    out[0] = '\0';
+    static stream_file streams[512];
+    int nstreams = stream_sizes(streams, 512);
+
+#ifndef HOST_TEST
+    // Reading another process's file table may need the shell's privileges.
+    pid_t self = getpid();
+    uint64_t authid = kernel_get_ucred_authid(self);
+    uint8_t caps[16], all[16];
+    memset(all, 0xff, sizeof(all));
+    kernel_get_ucred_caps(self, caps);
+    kernel_set_ucred_authid(self, 0x4800000000010003ull);
+    kernel_set_ucred_caps(self, all);
+#endif
+
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PROC, 0};
+    size_t len;
+    uint8_t* procs = sysctl_alloc(mib, 4, &len);
+    int nprocs = 0, readable = 0, found = 0, err = 0;
+    for (size_t p = 0; procs && p + sizeof(int) <= len;) {
+        struct kinfo_proc* kp = (struct kinfo_proc*)(procs + p);
+        if (kp->ki_structsize <= 0) {
+            break;
+        }
+        p += (size_t)kp->ki_structsize;
+        nprocs++;
+        pid_t pid = kp->ki_pid;
+        if (pid == getpid()) {
+            continue;
+        }
+        int fmib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_FILEDESC, pid};
+        size_t flen;
+        uint8_t* files = sysctl_alloc(fmib, 4, &flen);
+        if (files == NULL) {
+            err = errno;
+            continue;
+        }
+        readable++;
+        for (size_t f = 0; f + 16 <= flen;) {
+            struct kinfo_file* kf = (struct kinfo_file*)(files + f);
+            if (kf->kf_structsize <= 0) {
+                break;
+            }
+            f += (size_t)kf->kf_structsize;
+            if (kf->kf_type != KF_TYPE_VNODE) {
+                continue;
+            }
+            char clip[6] = "";
+            uint64_t size = kf->kf_un.kf_file.kf_file_size;
+            bool match = clip_from_path(kf->kf_path, clip);
+            if (!match && size > (1u << 20)) {
+                // No usable path: recognise the file by its size.
+                for (int i = 0; i < nstreams; i++) {
+                    if (streams[i].size == size) {
+                        memcpy(clip, streams[i].clip, 6);
+                        match = true;
+                        break;
+                    }
+                }
+            }
+            if (!match) {
+                continue;
+            }
+            for (int i = 0; size == 0 && i < nstreams; i++) {
+                if (strcmp(streams[i].clip, clip) == 0) {
+                    size = streams[i].size;
+                }
+            }
+            char line[96];
+            snprintf(line, sizeof(line), "%s %lld %llu %d", clip, (long long)kf->kf_offset,
+                     (unsigned long long)size, (int)pid);
+            append(out, out_size, "STREAM %s\n", line, 0);
+            found++;
+        }
+        free(files);
+    }
+    free(procs);
+
+#ifndef HOST_TEST
+    kernel_set_ucred_authid(self, authid);
+    kernel_set_ucred_caps(self, caps);
+#endif
+
+    if (debug) {
+        char line[128];
+        snprintf(line, sizeof(line), "procs %d readable %d streams-on-disc %d found %d last-errno %d",
+                 nprocs, readable, nstreams, found, err);
+        append(out, out_size, "PROBE %s\n", line, 0);
+    }
+}
+#else
+void disc_position(char* out, size_t out_size, bool debug) {
+    (void)debug;
+    snprintf(out, out_size, "STREAM %s", getenv("FAKE_STREAM") ? getenv("FAKE_STREAM") : "");
+    (void)stream_sizes;
+}
+#endif

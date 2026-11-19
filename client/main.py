@@ -1,4 +1,6 @@
-from ps5 import fetch_state, GameState, ConsoleUnreachable, fetch_param, fetch_disc, DiscInfo
+from ps5 import (fetch_state, GameState, ConsoleUnreachable, fetch_param, fetch_disc, DiscInfo,
+                 fetch_position)
+from playback import Playback
 from titles import TitleInfo, title_from_param, lookup_ps4_title, store_image_for
 from discord_games import GameList
 from artwork import find_artwork, ArtworkError, KINDS as ART_KINDS
@@ -96,6 +98,10 @@ class PresenceClient:
         self.console_image = pick_console_image(logo_url or None)
         self.show_progress = show_progress  # estimated progress bar for movie discs
         self.disc_retries = 0
+        self.disc: dict | None = None        # what's on the disc in the player
+        self.playback: Playback | None = None
+        self.shown_mode: str | None = None   # the playback state Discord was last told
+        self.shown_start: int | None = None
         self.posters: dict[str, tuple[str, str] | None] = {}
         self.menu_text = MENU_TEXT
         self.emu = EmulatorAPI(host)  # PS5SX2's settings page, for the PS2 game playing
@@ -225,6 +231,9 @@ class PresenceClient:
                 self._show_disc(state)
                 self.synced = False
 
+            elif self.playback and state is not None and state.title_id == DISC_PLAYER:
+                self._follow_playback(state)
+
             # A movie that ran past its estimated end: drop the bar, keep the timer.
             if self.desired and self.desired.get("timestamps", {}).get("end", 1 << 62) <= time.time():
                 self.desired = dict(self.desired, timestamps={"start": self.desired["timestamps"]["start"]})
@@ -318,17 +327,64 @@ class PresenceClient:
             if self.posters[name]:
                 poster = self.posters[name][1]
         since = int(time.time()) - state.elapsed
-        end = None
-        if self.show_progress and disc.duration and state.elapsed < disc.duration:
-            end = since + disc.duration
         log.info("disc: %s %s (%s)", label or "unreadable", name or "(no title on the disc)",
                  f"{disc.duration // 60} min" if disc.duration else "length unknown")
         shown = name or label or "Blu-ray Disc Player"
-        self.desired = build_watch_activity(shown, poster, since, end, self.console_image, label)
+        self.disc = {"name": shown, "poster": poster, "label": label,
+                     "duration": disc.duration, "since": since}
+        self.playback = Playback(disc.items) if disc.items else None
+        self.shown_mode = self.shown_start = None
         self.title = TitleInfo(name=shown, image_url=poster)
         self.title_id = state.title_id
-        self.started_at = since
         self.in_menu = False
+        if self.playback:
+            self._follow_playback(state)
+        else:
+            self._disc_activity("unknown", None, state)
+
+    def _follow_playback(self, state: GameState) -> None:
+        """Ask where the movie is, and update Discord when that changes."""
+        try:
+            reads = fetch_position(self.host, self.port)
+        except ConsoleUnreachable:
+            reads = None
+        status = self.playback.update(reads)
+        now = time.time()
+        if status.mode != self.shown_mode:
+            log.info("disc playback: %s%s", status.mode,
+                     f" at {fmt_time(status.position)}" if status.position is not None else "")
+        elif status.mode == "playing" and self.shown_start is not None:
+            # Still playing: only resend after a skip, or when the guess drifts.
+            if abs((now - self.shown_start) - status.position) < 20:
+                return
+            log.info("disc playback: jumped to %s", fmt_time(status.position))
+        else:
+            return
+        self._disc_activity(status.mode, status.position, state)
+        self.synced = False
+
+    def _disc_activity(self, mode: str, position: float | None, state: GameState) -> None:
+        d = self.disc
+        now = int(time.time())
+        duration = d["duration"]
+        start, end, line = d["since"], None, d["label"]
+        if mode == "playing" and position is not None:
+            start = now - int(position)
+            if self.show_progress and duration and position < duration:
+                end = start + duration
+        elif mode == "paused" and position is not None:
+            start = None
+            line = f"Paused at {fmt_time(position)}"
+        elif mode == "menu":
+            line = "In the disc menu"
+        elif self.show_progress and duration and state.elapsed < duration:
+            # Nothing better known: count from when the player opened.
+            end = start + duration
+        self.desired = build_watch_activity(d["name"], d["poster"], start, end,
+                                            self.console_image, line)
+        self.shown_mode = mode
+        self.shown_start = start if mode == "playing" else None
+        self.started_at = start
 
     def _show_emulator(self, state: GameState, emu: "ps5sx2.EmuState") -> None:
         # The clock restarts when the PS2 game changes inside PS5SX2; when PS5SX2
@@ -351,6 +407,8 @@ class PresenceClient:
         self.in_menu = False
 
     def _clear_game(self) -> None:
+        self.disc = None
+        self.playback = None
         self.title_id = None
         self.title = None
         self.started_at = None
@@ -404,12 +462,17 @@ def build_menu_activity(since: int, console_image: str = CONSOLE_IMAGE,
     return activity
 
 
-def build_watch_activity(name: str, poster: str | None, since: int, end: int | None,
+def fmt_time(seconds: float | None) -> str:
+    seconds = int(seconds or 0)
+    return f"{seconds // 3600}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"
+
+
+def build_watch_activity(name: str, poster: str | None, since: int | None, end: int | None,
                          console_image: str = CONSOLE_IMAGE, label: str | None = None) -> dict:
     """Watching something: "Watching <name>". With an end time, Discord draws a
     progress bar."""
-    timestamps = {"start": since}
-    if end:
+    timestamps = {"start": since} if since else {}
+    if since and end:
         timestamps["end"] = end
     activity = {
         "type": WATCHING,
@@ -419,6 +482,8 @@ def build_watch_activity(name: str, poster: str | None, since: int, end: int | N
         "timestamps": timestamps,
         "assets": {"small_image": console_image, "small_text": CONSOLE_NAME},
     }
+    if not timestamps:
+        del activity["timestamps"]
     if label:
         activity["state"] = label
     if poster:

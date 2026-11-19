@@ -149,5 +149,43 @@ def find_poster(name: str) -> tuple[str, str] | None:
         art = best["artworkUrl100"].replace("100x100bb", "600x600bb")
         log.info("poster for %r: %s (%s)", name, best.get(field), media)
         return best.get(field) or name, art
+    found = wikipedia_poster(base)
+    if found:
+        return found
     log.info("no poster found for %r", name)
+    return None
+
+
+WIKI_API = "https://en.wikipedia.org/w/api.php"
+_SCREEN = re.compile(r"\b(film|movie|television|tv series|miniseries|series|anime|documentary)\b", re.I)
+
+
+def wikipedia_poster(name: str) -> tuple[str, str] | None:
+    """(page title, poster URL) from the Wikipedia article about the film or show.
+
+    Catches what the iTunes catalogue doesn't have, such as films not on sale
+    there yet. The article's lead image is normally its poster.
+    """
+    query = urllib.parse.urlencode({
+        "action": "query", "format": "json", "formatversion": 2,
+        "generator": "search", "gsrsearch": f"{name} film OR series", "gsrlimit": 8,
+        "prop": "pageimages|description", "piprop": "thumbnail", "pithumbsize": 600, "pilicense": "any",
+    })
+    req = urllib.request.Request(f"{WIKI_API}?{query}",
+                                 headers={"User-Agent": "presence5 (Discord Rich Presence for PS5)"})
+    try:
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            pages = json.load(resp).get("query", {}).get("pages", [])
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        log.debug("Wikipedia search failed: %s", e)
+        return None
+    want = _norm(name)
+    for page in sorted(pages, key=lambda p: p.get("index", 99)):
+        title = page.get("title", "")
+        bare = _norm(re.sub(r"\s*\([^)]*\)$", "", title))  # "Backrooms (film)" -> "backrooms"
+        thumb = page.get("thumbnail", {}).get("source")
+        about = page.get("description", "") + " " + title
+        if thumb and bare in (want, "the " + want, want.removeprefix("the ")) and _SCREEN.search(about):
+            log.info("poster for %r: Wikipedia, %s", name, title)
+            return title, thumb
     return None
