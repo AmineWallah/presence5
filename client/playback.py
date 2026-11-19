@@ -10,7 +10,7 @@ reads a little ahead.
 from dataclasses import dataclass
 
 TICKS = 45000  # play item times are in 45 kHz units
-PAUSED_AFTER = 2  # polls without the read offset moving
+PAUSED_AFTER = 3  # polls without the read position moving
 
 
 @dataclass

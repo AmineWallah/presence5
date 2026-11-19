@@ -796,31 +796,268 @@ static void* sysctl_alloc(int* mib, u_int len_mib, size_t* len) {
     return buf;
 }
 
-// Clip name from a path such as ".../BDMV/STREAM/00800.m2ts".
-static bool clip_from_path(const char* path, char clip[6]) {
-    const char* base = strrchr(path, '/');
-    if (base == NULL || !ends_with(path, ".m2ts") || strlen(base + 1) < 10) {
-        return false;
-    }
-    const char* stream = strstr(path, "/STREAM/");
-    if (stream == NULL) {
-        stream = strstr(path, "/stream/");
-    }
-    if (stream == NULL) {
-        return false;
-    }
-    memcpy(clip, base + 1, 5);
-    clip[5] = '\0';
-    return true;
+// The console has no sysctl for another process's open files, so they are read
+// from the kernel's own tables: proc -> filedesc -> file table -> struct file.
+// The layout of struct file is not assumed: it is worked out from a file this
+// process opens itself (seek to a known offset, then look for that number).
+
+#define FILE_WORDS 16
+#define FDE_SIZE 0x30  // struct filedescent
+#define MAX_FDS 4096
+
+static bool is_kptr(uint64_t p) {
+    return (p >> 48) == 0xffff && (p & 7) == 0;
 }
 
-void disc_position(char* out, size_t out_size, bool debug) {
+static struct {
+    bool tried, ok;
+    bool fast;        // the file table can be read in one go
+    int w_offset;     // word index of f_offset
+    int w_nextoff;    // word index of f_nextoff, or -1
+    int w_vnode;
+    uint16_t vtype;   // f_type of a file on disk
+    char why[96];
+} lay;
+
+static uint64_t proc_table(pid_t pid, int* nfiles) {
+    intptr_t fdp = kernel_get_proc_filedesc(pid);
+    if (!is_kptr((uint64_t)fdp)) {
+        return 0;
+    }
+    uint64_t tbl = kernel_getlong(fdp);
+    if (!is_kptr(tbl)) {
+        return 0;
+    }
+    int n = (int)kernel_getint((intptr_t)tbl);
+    if (n <= 0 || n > MAX_FDS) {
+        return 0;
+    }
+    *nfiles = n;
+    return tbl;
+}
+
+static bool read_file_words(uint64_t file, uint64_t w[FILE_WORDS]) {
+    return is_kptr(file) && kernel_copyout((intptr_t)file, w, 8 * FILE_WORDS) == 0;
+}
+
+static const char* stream_root(void) {
+    static const char* roots[] = {"/mnt/disc", "/mnt/sandbox/NPXS40140_000/disc"};
+    for (size_t r = 0; r < 2; r++) {
+        if (has(roots[r], "BDMV/STREAM")) {
+            return roots[r];
+        }
+    }
+    return NULL;
+}
+
+static void calibrate(const stream_file* streams, int nstreams) {
+    if (lay.tried && lay.ok) {
+        return;
+    }
+    memset(&lay, 0, sizeof(lay));
+    lay.tried = true;
+    lay.w_nextoff = -1;
+    const char* root = stream_root();
+    const stream_file* pick = NULL;
+    for (int i = 0; i < nstreams; i++) {
+        if (streams[i].size > (8u << 20)) {
+            pick = &streams[i];
+            break;
+        }
+    }
+    if (root == NULL || pick == NULL) {
+        snprintf(lay.why, sizeof(lay.why), "no stream file to test with");
+        return;
+    }
+    char path[512];
+    snprintf(path, sizeof(path), "%s/BDMV/STREAM/%s.m2ts", root, pick->clip);
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        snprintf(lay.why, sizeof(lay.why), "open test file errno %d", errno);
+        return;
+    }
+    pid_t self = getpid();
+    const uint64_t mark = 0x345000;
+    uint64_t w0[FILE_WORDS], w1[FILE_WORDS], w2[FILE_WORDS];
+    int nfiles = 0;
+    uint64_t tbl = proc_table(self, &nfiles);
+    uint64_t file = (uint64_t)kernel_get_proc_file(self, fd);
+    if (tbl == 0 || nfiles <= fd || !is_kptr(file)) {
+        snprintf(lay.why, sizeof(lay.why), "own file table not understood (tbl %d nfiles %d)", tbl != 0, nfiles);
+        close(fd);
+        return;
+    }
+    lay.fast = kernel_getlong((intptr_t)(tbl + 8 + (uint64_t)fd * FDE_SIZE)) == file;
+    lseek(fd, (off_t)mark, SEEK_SET);
+    if (!read_file_words(file, w0)) {
+        snprintf(lay.why, sizeof(lay.why), "can't read own struct file");
+        close(fd);
+        return;
+    }
+    lay.w_offset = -1;
+    for (int i = 0; i < FILE_WORDS; i++) {
+        if (w0[i] == mark) {
+            lay.w_offset = i;
+            break;
+        }
+    }
+    lay.w_vnode = 3;
+    lay.vtype = (uint16_t)w0[4];
+    if (lay.w_offset < 0 || !is_kptr(w0[lay.w_vnode])) {
+        snprintf(lay.why, sizeof(lay.why), "struct file layout not recognised");
+        close(fd);
+        return;
+    }
+    static uint8_t buf[SECTOR];
+    if (read(fd, buf, sizeof(buf)) == (ssize_t)sizeof(buf) && read_file_words(file, w1)) {
+        lseek(fd, 0, SEEK_SET);
+        if (read_file_words(file, w2)) {
+            for (int i = 0; i < FILE_WORDS; i++) {
+                if (i != lay.w_offset && w1[i] == mark + SECTOR && w2[i] == mark + SECTOR) {
+                    lay.w_nextoff = i;
+                    break;
+                }
+            }
+        }
+    }
+    close(fd);
+    lay.ok = true;
+    snprintf(lay.why, sizeof(lay.why), "ok offset@%d nextoff@%d fast=%d vtype=%u", lay.w_offset * 8,
+             lay.w_nextoff * 8, lay.fast, lay.vtype);
+}
+
+typedef struct {
+    uint64_t vnode;
+    char clip[6];
+    uint64_t size;
+} known_vnode;
+
+// The kernel's vnode for each stream file, as seen through each place the disc is mounted.
+static int known_vnodes(const stream_file* streams, int nstreams, known_vnode* out, int max) {
+    static const char* roots[] = {"/mnt/disc", "/mnt/sandbox/NPXS40140_000/disc"};
+    pid_t self = getpid();
+    int n = 0;
+    for (size_t r = 0; r < 2; r++) {
+        for (int i = 0; i < nstreams && n < max; i++) {
+            char path[512];
+            snprintf(path, sizeof(path), "%s/BDMV/STREAM/%s.m2ts", roots[r], streams[i].clip);
+            int fd = open(path, O_RDONLY);
+            if (fd < 0) {
+                continue;
+            }
+            uint64_t w[FILE_WORDS];
+            if (read_file_words((uint64_t)kernel_get_proc_file(self, fd), w) && is_kptr(w[lay.w_vnode])) {
+                out[n].vnode = w[lay.w_vnode];
+                memcpy(out[n].clip, streams[i].clip, 6);
+                out[n].size = streams[i].size;
+                n++;
+            }
+            close(fd);
+        }
+    }
+    return n;
+}
+
+static bool player_process(const char* name) {
+    return strstr(name, "PlayerCore") || strstr(name, "DiscPlayer") || strstr(name, "bdj") ||
+           strstr(name, "SceAIO") || strstr(name, "MediaCore") || strstr(name, "VideoCore");
+}
+
+// Walks the open files of the disc player's processes. Each file on disk is
+// given to fn with its struct file words.
+typedef void (*file_fn)(pid_t pid, const char* name, int fd, const uint64_t* w, void* ctx);
+
+static int scan_players(file_fn fn, void* ctx, int* nprocs) {
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PROC, 0};
+    size_t len;
+    uint8_t* procs = sysctl_alloc(mib, 4, &len);
+    int scanned = 0;
+    *nprocs = 0;
+    static uint8_t table[MAX_FDS * FDE_SIZE];
+    for (size_t p = 0; procs && p + sizeof(int) <= len;) {
+        struct kinfo_proc* kp = (struct kinfo_proc*)(procs + p);
+        if (kp->ki_structsize <= 0) {
+            break;
+        }
+        p += (size_t)kp->ki_structsize;
+        (*nprocs)++;
+        if (kp->ki_pid == getpid() || !player_process(kp->ki_comm)) {
+            continue;
+        }
+        int nfiles = 0;
+        uint64_t tbl = proc_table(kp->ki_pid, &nfiles);
+        if (tbl == 0) {
+            continue;
+        }
+        bool whole = lay.fast &&
+                     kernel_copyout((intptr_t)(tbl + 8), table, (size_t)nfiles * FDE_SIZE) == 0;
+        scanned++;
+        for (int fd = 0; fd < nfiles; fd++) {
+            uint64_t file;
+            if (whole) {
+                memcpy(&file, table + (size_t)fd * FDE_SIZE, 8);
+            } else {
+                file = (uint64_t)kernel_get_proc_file(kp->ki_pid, fd);
+            }
+            uint64_t w[FILE_WORDS];
+            if (file == 0 || !read_file_words(file, w)) {
+                continue;
+            }
+            fn(kp->ki_pid, kp->ki_comm, fd, w, ctx);
+        }
+    }
+    free(procs);
+    return scanned;
+}
+
+typedef struct {
+    char* out;
+    size_t size;
+    known_vnode* known;
+    int nknown;
+    int found;
+    bool dump;
+} pos_ctx;
+
+static void pos_file(pid_t pid, const char* name, int fd, const uint64_t* w, void* vctx) {
+    pos_ctx* c = vctx;
+    uint64_t vnode = w[lay.w_vnode];
+    uint64_t offset = w[lay.w_offset];
+    uint64_t nextoff = lay.w_nextoff >= 0 ? w[lay.w_nextoff] : offset;
+    const known_vnode* k = NULL;
+    for (int i = 0; i < c->nknown; i++) {
+        if (c->known[i].vnode == vnode) {
+            k = &c->known[i];
+            break;
+        }
+    }
+    char line[160];
+    if (c->dump) {
+        if ((uint16_t)w[4] != lay.vtype && k == NULL) {
+            return;
+        }
+        snprintf(line, sizeof(line), "%d %.19s fd=%d type=%u vnode=%llx off=%llu next=%llu clip=%s", (int)pid,
+                 name, fd, (unsigned)(uint16_t)w[4], (unsigned long long)vnode, (unsigned long long)offset,
+                 (unsigned long long)nextoff, k ? k->clip : "-");
+        append(c->out, c->size, "FD %s\n", line, 0);
+        return;
+    }
+    if (k == NULL) {
+        return;
+    }
+    uint64_t pos = nextoff > offset && nextoff <= k->size ? nextoff : offset;
+    snprintf(line, sizeof(line), "%s %llu %llu %d", k->clip, (unsigned long long)pos,
+             (unsigned long long)k->size, (int)pid);
+    append(c->out, c->size, "STREAM %s\n", line, 0);
+    c->found++;
+}
+
+static void probe(char* out, size_t out_size, bool debug, bool dump) {
     out[0] = '\0';
     static stream_file streams[512];
+    static known_vnode known[1024];
     int nstreams = stream_sizes(streams, 512);
 
-#ifndef HOST_TEST
-    // Reading another process's file table may need the shell's privileges.
     pid_t self = getpid();
     uint64_t authid = kernel_get_ucred_authid(self);
     uint8_t caps[16], all[16];
@@ -828,160 +1065,33 @@ void disc_position(char* out, size_t out_size, bool debug) {
     kernel_get_ucred_caps(self, caps);
     kernel_set_ucred_authid(self, 0x4800000000010003ull);
     kernel_set_ucred_caps(self, all);
-#endif
 
-    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PROC, 0};
-    size_t len;
-    uint8_t* procs = sysctl_alloc(mib, 4, &len);
-    int nprocs = 0, readable = 0, found = 0, err = 0;
-    for (size_t p = 0; procs && p + sizeof(int) <= len;) {
-        struct kinfo_proc* kp = (struct kinfo_proc*)(procs + p);
-        if (kp->ki_structsize <= 0) {
-            break;
-        }
-        p += (size_t)kp->ki_structsize;
-        nprocs++;
-        pid_t pid = kp->ki_pid;
-        if (pid == getpid()) {
-            continue;
-        }
-        int fmib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_FILEDESC, pid};
-        size_t flen;
-        uint8_t* files = sysctl_alloc(fmib, 4, &flen);
-        if (files == NULL) {
-            err = errno;
-            continue;
-        }
-        readable++;
-        for (size_t f = 0; f + 16 <= flen;) {
-            struct kinfo_file* kf = (struct kinfo_file*)(files + f);
-            if (kf->kf_structsize <= 0) {
-                break;
-            }
-            f += (size_t)kf->kf_structsize;
-            if (kf->kf_type != KF_TYPE_VNODE) {
-                continue;
-            }
-            char clip[6] = "";
-            uint64_t size = kf->kf_un.kf_file.kf_file_size;
-            bool match = clip_from_path(kf->kf_path, clip);
-            if (!match && size > (1u << 20)) {
-                // No usable path: recognise the file by its size.
-                for (int i = 0; i < nstreams; i++) {
-                    if (streams[i].size == size) {
-                        memcpy(clip, streams[i].clip, 6);
-                        match = true;
-                        break;
-                    }
-                }
-            }
-            if (!match) {
-                continue;
-            }
-            for (int i = 0; size == 0 && i < nstreams; i++) {
-                if (strcmp(streams[i].clip, clip) == 0) {
-                    size = streams[i].size;
-                }
-            }
-            char line[96];
-            snprintf(line, sizeof(line), "%s %lld %llu %d", clip, (long long)kf->kf_offset,
-                     (unsigned long long)size, (int)pid);
-            append(out, out_size, "STREAM %s\n", line, 0);
-            found++;
-        }
-        free(files);
+    calibrate(streams, nstreams);
+    int nprocs = 0, scanned = 0;
+    pos_ctx c = {out, out_size, known, 0, 0, dump};
+    if (lay.ok) {
+        c.nknown = known_vnodes(streams, nstreams, known, 1024);
+        scanned = scan_players(pos_file, &c, &nprocs);
     }
-    free(procs);
 
-#ifndef HOST_TEST
     kernel_set_ucred_authid(self, authid);
     kernel_set_ucred_caps(self, caps);
-#endif
 
-    if (debug) {
-        char line[128];
-        snprintf(line, sizeof(line), "procs %d readable %d streams-on-disc %d found %d last-errno %d",
-                 nprocs, readable, nstreams, found, err);
+    if (debug || dump) {
+        char line[256];
+        snprintf(line, sizeof(line), "procs %d readable %d streams-on-disc %d known-vnodes %d found %d layout: %s",
+                 nprocs, scanned, nstreams, c.nknown, c.found, lay.why);
         append(out, out_size, "PROBE %s\n", line, 0);
     }
 }
 
-// Everything the console's processes have open, for working out how the disc
-// player reads the disc. Lines:
-//   PROC <pid> <name> files=<n> | PROC <pid> <name> errno=<e>
-//   FD <pid> fd=<n> type=<t> vtype=<v> flags=<f> off=<offset> size=<size> <path>
-void disc_dump(char* out, size_t out_size) {
-    size_t at = 0;
-    out[0] = '\0';
-#define DUMP(...) do { if (at < out_size) { int w_ = snprintf(out + at, out_size - at, __VA_ARGS__); \
-                       if (w_ > 0) at += (size_t)w_; } } while (0)
-    pid_t self = getpid();
-    uint64_t authid = kernel_get_ucred_authid(self);
-    uint8_t caps[16], all[16];
-    memset(all, 0xff, sizeof(all));
-    kernel_get_ucred_caps(self, caps);
-    kernel_set_ucred_authid(self, 0x4800000000010003ull);
-    kernel_set_ucred_caps(self, all);
+void disc_position(char* out, size_t out_size, bool debug) {
+    probe(out, out_size, debug, false);
+}
 
-    DUMP("SIZES kinfo_proc=%d kinfo_file=%d\n", (int)sizeof(struct kinfo_proc), (int)sizeof(struct kinfo_file));
-    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PROC, 0};
-    size_t len;
-    uint8_t* procs = sysctl_alloc(mib, 4, &len);
-    if (procs == NULL) {
-        DUMP("PROCLIST errno=%d\n", errno);
-    }
-    for (size_t p = 0; procs && p + sizeof(int) <= len;) {
-        struct kinfo_proc* kp = (struct kinfo_proc*)(procs + p);
-        if (kp->ki_structsize <= 0) {
-            DUMP("PROCLIST bad structsize %d at %d of %d\n", kp->ki_structsize, (int)p, (int)len);
-            break;
-        }
-        p += (size_t)kp->ki_structsize;
-        pid_t pid = kp->ki_pid;
-        int fmib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_FILEDESC, pid};
-        size_t flen;
-        uint8_t* files = sysctl_alloc(fmib, 4, &flen);
-        if (files == NULL) {
-            DUMP("PROC %d %.19s errno=%d\n", (int)pid, kp->ki_comm, errno);
-            continue;
-        }
-        int count = 0;
-        size_t mark = at;
-        DUMP("PROC %d %.19s files=      \n", (int)pid, kp->ki_comm);
-        for (size_t f = 0; f + 16 <= flen;) {
-            struct kinfo_file* kf = (struct kinfo_file*)(files + f);
-            if (kf->kf_structsize <= 0) {
-                break;
-            }
-            f += (size_t)kf->kf_structsize;
-            count++;
-            if (kf->kf_type != KF_TYPE_VNODE) {
-                continue;
-            }
-            const char* path = kf->kf_path;
-            if (ends_with(path, ".sprx") || ends_with(path, ".prx") || ends_with(path, ".elf") ||
-                ends_with(path, ".self") || strncmp(path, "/dev/null", 9) == 0 ||
-                strncmp(path, "/dev/console", 12) == 0 || strncmp(path, "/dev/deci", 9) == 0) {
-                continue;
-            }
-            DUMP("FD %d fd=%d vtype=%d flags=%x off=%lld size=%llu %s\n", (int)pid, kf->kf_fd,
-                 kf->kf_vnode_type, kf->kf_flags, (long long)kf->kf_offset,
-                 (unsigned long long)kf->kf_un.kf_file.kf_file_size, path);
-        }
-        // Fill in the count on the PROC line.
-        char num[8];
-        snprintf(num, sizeof(num), "%-6d", count);
-        char* slot = strstr(out + mark, "files=");
-        if (slot) {
-            memcpy(slot + 6, num, 6);
-        }
-        free(files);
-    }
-    free(procs);
-    kernel_set_ucred_authid(self, authid);
-    kernel_set_ucred_caps(self, caps);
-    DUMP("END\n");
-#undef DUMP
+void disc_dump(char* out, size_t out_size) {
+    probe(out, out_size, true, true);
+    append(out, out_size, "END%s\n", "", 0);
 }
 #else
 void disc_position(char* out, size_t out_size, bool debug) {

@@ -203,7 +203,8 @@ When the PS5's disc player (`NPXS40140`) is open, the client asks the payload ab
   tidies it ("THE BACKROOMS [Blu-ray]" becomes "The Backrooms") and shows it as *Watching The
   Backrooms*. Discs without that file show as *Blu-ray*; DVDs show as *DVD*.
 - **Progress bar.** The movie's length is the longest playlist on the disc. While it plays, the
-  payload checks which of the disc's video files the player is reading and how far into it, and
+  payload looks in the kernel's open-file tables for the disc player's video file and how far
+  into it the player has read, and
   the client turns that into a position in the movie. So the card says *In the disc menu* during
   menus and trailers, starts the bar when the movie starts, shows *Paused at 1:04:10* when you
   pause, and moves the bar when you skip. Within one video file the position is worked out from
