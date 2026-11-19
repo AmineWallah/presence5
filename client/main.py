@@ -28,6 +28,10 @@ PLAYING_TEXT = "Playing on PlayStation 5"
 CONSOLE_IMAGES = [
     "https://raw.githubusercontent.com/AmineWallah/presence5/main/assets/ps-logo.png",
     "https://raw.githubusercontent.com/sxope3/presence5/main/assets/ps-logo.png",
+    # The same white-on-black look, drawn from the Simple Icons PlayStation mark by
+    # the images.weserv.nl image service.
+    "https://images.weserv.nl/?url=cdn.simpleicons.org/playstation/white"
+    "&w=360&h=360&fit=contain&cbg=black&bg=black&output=png",
     # Last resort, always online: dashboard-icons (Apache 2.0).
     "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/playstation.png",
 ]
@@ -42,8 +46,11 @@ _UNSET = object()  # "nothing polled yet", so the first answer always counts as 
 
 def image_online(url: str) -> bool:
     try:
-        req = urllib.request.Request(url, method="HEAD")
-        with urllib.request.urlopen(req, timeout=4) as resp:
+        # A small GET rather than HEAD: some image services refuse HEAD.
+        req = urllib.request.Request(url, headers={"Range": "bytes=0-1023",
+                                                   "User-Agent": "presence5"})
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            resp.read(1024)
             return resp.headers.get_content_maintype() == "image"
     except (urllib.error.URLError, OSError, ValueError):
         return False

@@ -49,12 +49,15 @@ class EmuState:
 
 
 _EXTENSIONS = re.compile(r"\.(iso|bin|cue|chd|cso|zso|gz|elf|img|mdf|nrg)$", re.I)
+# "SLUS_209.46.Grand Theft Auto San Andreas": a serial in front, as in OPL-style file names.
+_SERIAL_PREFIX = re.compile(r"^[A-Z]{4}[_-]?\d{3}\.?\d{2}[\s._-]+", re.I)
 _TAGS = re.compile(r"\s*[\(\[][^\)\]]*[\)\]]\s*$")
 
 
 def clean_title(title: str) -> str:
-    """'God of War (USA).iso' -> 'God of War' (for games PS5SX2 only knows by file name)."""
+    """'God of War (USA).iso' or 'SCUS_973.99.God of War' -> 'God of War'."""
     title = _EXTENSIONS.sub("", title.strip())
+    title = _SERIAL_PREFIX.sub("", title) or title
     while True:
         stripped = _TAGS.sub("", title)
         if stripped == title or not stripped:

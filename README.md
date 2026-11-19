@@ -198,7 +198,9 @@ these that is online:
 
 1. The address in the **Console logo** setting (or `--logo-url`), if you set one.
 2. `assets/ps-logo.png` in this repository on GitHub.
-3. The PlayStation logo from [dashboard-icons](https://github.com/homarr-labs/dashboard-icons).
+3. A white-on-black PlayStation mark from [Simple Icons](https://simpleicons.org), drawn by
+   [images.weserv.nl](https://images.weserv.nl).
+4. The coloured PlayStation logo from [dashboard-icons](https://github.com/homarr-labs/dashboard-icons).
 
 To use your own picture, upload it anywhere that gives a direct image link (a GitHub repository's
 "raw" link works) and put that link in the setting.
