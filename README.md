@@ -137,7 +137,7 @@ on Windows and the Linux ones on Linux.
 
 | Console state | Discord card | Member list |
 | --- | --- | --- |
-| In a game | **PlayStation 5**, the game's name under it, the game's artwork with a small PlayStation logo, and the time played | Playing *game name* |
+| In a game | The game's name, *Playing on PlayStation 5* under it, the game's artwork with a small PlayStation logo, and the time played | Playing *game name* |
 | On the home screen | **PlayStation 5**, *Browsing the menu*, the PlayStation logo, and the time since you left your last game | Playing PlayStation 5 |
 | Off, or the payload is not running | Nothing | Nothing |
 
@@ -146,13 +146,25 @@ already on the home screen, it counts from then.
 
 ## Game artwork
 
-With no key set, the client shows the game's cover from the PlayStation Store, as described below.
+The client looks for a picture of the game in this order, by the game's name:
 
-For the game's actual logo or icon, get a free API key from
+1. **Discord's own game list.** Discord keeps a public list of the games it recognises, each with
+   an icon, and this is the picture it shows for the game on PC. Edition words such as "Special
+   Edition" or "Director's Cut" are ignored if the full name finds nothing, so a PlayStation edition
+   still finds the PC game. If Discord's copy of the list can't be read, the client uses
+   [dgdb](https://github.com/teyd/dgdb), a daily mirror of it.
+2. **SteamGridDB**, if you've set a key (see below).
+3. **The PlayStation Store cover**, as described under [How the titles are resolved](#how-the-titles-are-resolved).
+
+If none of them has a picture, the PlayStation logo is shown instead.
+
+For games Discord doesn't know, such as homebrew or PlayStation exclusives it has never listed, get
+a free API key from
 [SteamGridDB](https://www.steamgriddb.com/profile/preferences/api) (you need a Steam account to sign
 in) and enter it as the artwork key. The client then looks the game up by name and uses the
-best-voted picture of the type you picked. If SteamGridDB has nothing for a game, or the key is
-wrong, it falls back to the store cover, and the GUI says so.
+best-voted picture of the type you picked, whenever Discord's list has nothing. If SteamGridDB has
+nothing for a game either, or the key is wrong, it falls back to the store cover, and the GUI says
+so.
 
 Discord shows the large image in a square, so **Icon** and **Cover** fill it best. Logos are usually
 wide; if Discord crops yours badly, switch to Icon.
@@ -169,8 +181,8 @@ that into a name and a cover image by trying these sources in order:
    `param.json`.
 3. **The title ID on its own,** if neither of the above returns anything.
 
-When a SteamGridDB key is set, the name found in step 1 or 2 is then used to look up the game's
-artwork there, replacing the store cover when a match is found.
+The name found in step 1 or 2 is then used to find the game's artwork, as described under
+[Game artwork](#game-artwork); the store cover is the last resort.
 
 Results are remembered while the client is running, so each game is only looked up once.
 
@@ -186,6 +198,7 @@ them.
   payload's game detection is based on.
 - [PS5 Payload Manager](https://github.com/itsPLK/ps5-payload-manager) by itsPLK.
 - [SteamGridDB](https://www.steamgriddb.com) for game artwork.
+- [dgdb](https://github.com/teyd/dgdb) by teyd, a daily mirror of Discord's game list.
 - PlayStation logo from [dashboard-icons](https://github.com/homarr-labs/dashboard-icons)
   (Apache 2.0).
 

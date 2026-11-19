@@ -1,5 +1,6 @@
 from ps5 import fetch_state, GameState, ConsoleUnreachable, fetch_param
-from titles import TitleInfo, title_from_param, lookup_ps4_title
+from titles import TitleInfo, title_from_param, lookup_ps4_title, store_image_for
+from discord_games import GameList
 from artwork import find_artwork, ArtworkError, KINDS as ART_KINDS
 from discord_ipc import DiscordIPC, DiscordUnavailable, APP_ID, default_discord_path
 import os
@@ -12,8 +13,9 @@ log = logging.getLogger(__name__)
 
 PAYLOAD_PORT = 8000  # Fixed in the PS5 payload
 
-# What Discord shows as the activity's title, above the game's name.
 CONSOLE_NAME = "PlayStation 5"
+# The line under the game's name while playing.
+PLAYING_TEXT = "Playing on PlayStation 5"
 # PlayStation logo from the dashboard-icons collection (Apache 2.0), served by jsDelivr.
 CONSOLE_IMAGE = "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/playstation.png"
 MENU_TEXT = "Browsing the menu"
@@ -38,6 +40,7 @@ class PresenceClient:
         self.synced = False
         self.discord_down = False
         self.title_cache = {}
+        self.games = GameList()  # Discord's own game list, for icons
         self.art_warning: str | None = None  # last SteamGridDB problem, for the GUI
 
         self.title_id: str | None = None
@@ -65,7 +68,7 @@ class PresenceClient:
             log.warning("could not fetch title info for %s, console unreachable", title_id)
             return None
 
-        info = title_from_param(param) if param is not None else None
+        info = title_from_param(param, with_image=False) if param is not None else None
         source = "param.json"
 
         # 2. Sony's title metadata service (PS4 titles, which have no param.json).
@@ -74,18 +77,29 @@ class PresenceClient:
             info = lookup_ps4_title(title_id)
             source = "metadata service"
 
-        # 3. Artwork from SteamGridDB, when a key is set. Needs the name from above.
-        if info is not None and self.sgdb_key:
-            try:
-                art = find_artwork(info.name, self.sgdb_key, self.art_kind)
-                self.art_warning = None
-            except ArtworkError as e:
-                log.warning("%s; using the store cover instead", e)
-                self.art_warning = str(e)
-                art = None
+        # Artwork, by the name found above. The first source with a picture wins.
+        if info is not None:
+            art, art_source = None, None
+            # a. Discord's own game list: the icon Discord shows for the game on PC.
+            art = self.games.icon_url(info.name)
             if art:
-                info = TitleInfo(name=info.name, image_url=art)
-                source += f" + SteamGridDB {self.art_kind}"
+                art_source = "Discord"
+            # b. SteamGridDB, when a key is set.
+            if not art and self.sgdb_key:
+                try:
+                    art = find_artwork(info.name, self.sgdb_key, self.art_kind)
+                    self.art_warning = None
+                except ArtworkError as e:
+                    log.warning("%s; using the store cover instead", e)
+                    self.art_warning = str(e)
+                if art:
+                    art_source = f"SteamGridDB {self.art_kind}"
+            # c. The PlayStation Store cover (PS5) or the metadata service's icon (PS4).
+            if not art:
+                art = store_image_for(param) if param is not None else info.image_url
+                art_source = "store" if art else None
+            info = TitleInfo(name=info.name, image_url=art)
+            source += f", artwork from {art_source or 'nowhere'}"
 
         self.title_cache[title_id] = info
 
@@ -165,17 +179,16 @@ class PresenceClient:
 
 
 def build_activity(state: GameState, info: TitleInfo | None) -> dict:
-    """In a game: "PlayStation 5" as the title, the game's name under it.
+    """In a game: the game's name as the title, "Playing on PlayStation 5" under it.
 
-    The member list still reads "Playing <game>", because status_display_type
-    points it at the details line.
+    The member list reads "Playing <game>".
     """
     game = info.name if info else state.title_id
     activity = {
         "type": 0,
-        "name": CONSOLE_NAME,
-        "details": game,
-        "status_display_type": SHOW_DETAILS,
+        "name": game,
+        "details": PLAYING_TEXT,
+        "status_display_type": SHOW_NAME,
         "timestamps": {"start": int(time.time()) - state.elapsed},
         "assets": {"small_image": CONSOLE_IMAGE, "small_text": CONSOLE_NAME},
     }
