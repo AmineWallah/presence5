@@ -3,7 +3,7 @@ from titles import TitleInfo, title_from_param, lookup_ps4_title, store_image_fo
 from discord_games import GameList
 from artwork import find_artwork, ArtworkError, KINDS as ART_KINDS
 from homebrew import homebrew_icon
-from media import DISC_PLAYER, system_app, app_kind, parse_disc_title, find_poster
+from media import DISC_PLAYER, system_app, app_kind, parse_disc_title, find_poster, is_generic
 import ps5sx2
 from ps5sx2 import EmulatorAPI, is_ps5sx2
 from discord_ipc import DiscordIPC, DiscordUnavailable, APP_ID, default_discord_path
@@ -308,8 +308,19 @@ class PresenceClient:
         else:
             fmt = {"DVD": "DVD"}.get(disc.kind)
         title, poster, shown = None, None, None
-        if disc.name or disc.label:
-            title = parse_disc_title(disc.name or disc.label, from_label=not disc.name)
+        log.info("disc metadata: name %r, label %r", disc.name, disc.label)
+        # The disc's own title, unless it's a placeholder such as "." or "BLU-RAY";
+        # then the volume label.
+        raw, from_label = None, False
+        if not is_generic(disc.name):
+            raw = disc.name
+        elif not is_generic(disc.label):
+            raw, from_label = disc.label, True
+        if raw:
+            title = parse_disc_title(raw, from_label=from_label)
+            if is_generic(title.name):
+                title = None
+        if title:
             if title.name not in self.posters:
                 self.posters[title.name] = find_poster(title, self.tmdb_key)
             found = self.posters[title.name]

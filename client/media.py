@@ -126,6 +126,30 @@ _FORMAT_NOISE = re.compile(
     r"[\[(]?\b(?:bd|bd25|bd50|bd66|bd100|dvd|hdr10\+?|dolby vision|digital copy|"
     r"feature film|bonus disc|special features|steelbook)\b[\])]?",
     re.I)
+# Edition words: they're on the box, not in the databases.
+_EDITION = re.compile(
+    r"[\[(]?\b(?:the\s+)?(?:\d+(?:st|nd|rd|th)\s+anniv(?:ersary)?(?:\s+edition)?|anniv(?:ersary)?\s+edition|"
+    r"\d+(?:st|nd|rd|th)|anniv|"
+    r"(?:special|collector'?s|limited|deluxe|ultimate|definitive|remastered|restored|criterion|"
+    r"extended|unrated|theatrical|director'?s cut|final cut|anniversary|steelbook|premium|"
+    r"standard|digital)\s+(?:edition|cut|collection|version)|"
+    r"director'?s cut|extended cut|unrated cut|theatrical cut|final cut)\b[\])]?",
+    re.I)
+# Names some discs carry instead of a title.
+_GENERIC = {"", "blu ray", "bluray", "blu ray disc", "bd", "bd rom", "bdrom", "bdmv", "disc", "disc 1",
+            "title", "untitled", "no title", "movie", "feature", "main feature", "video", "dvd",
+            "volume", "vol", "new volume", "label", "disc title", "title name", "uhd", "4k"}
+
+
+def is_generic(name: str | None) -> bool:
+    """True for names that aren't a title at all: '.', 'BLU-RAY', 'DISC1'."""
+    if not name:
+        return True
+    key = re.sub(r"[^a-z0-9]+", " ", _unescape(name).casefold()).strip()
+    letters = sum(c.isalpha() for c in key)
+    return letters < 2 or key in _GENERIC or re.fullmatch(r"(disc|disk|volume|vol|bd|dvd)\s*\d*", key) is not None
+
+
 # Studio names put in front of the title on the box.
 _STUDIO_PREFIX = re.compile(
     r"^(?:marvel studios'?|marvel's|disney\s*[•·-]?\s*pixar'?s?|pixar'?s|dreamworks'?|"
@@ -171,6 +195,7 @@ def parse_disc_title(raw: str, from_label: bool = False) -> DiscTitle:
             name = name[:match.start()] + " " + _OF_TOTAL.sub("", name[match.end():], count=1)
 
     name = _FORMAT_NOISE.sub(" ", name)
+    name = _EDITION.sub(" ", name)
     if from_label:
         name = _LABEL_TAIL.sub("", name)
     name = _STUDIO_PREFIX.sub("", name.strip())
@@ -223,7 +248,7 @@ def same_title(found: str, wanted: str) -> bool:
     a, b = _key(found), _key(wanted)
     if not a or not b:
         return False
-    if a == b:
+    if a == b or a.replace(" ", "") == b.replace(" ", ""):  # "FIGHTCLUB" labels
         return True
     # "Re:ZERO -Starting Life in Another World-" vs "Re:ZERO", or a subtitle on one side.
     short, long_ = sorted((a, b), key=len)
@@ -233,14 +258,20 @@ def same_title(found: str, wanted: str) -> bool:
 _UA = {"User-Agent": "presence5 (Discord Rich Presence for PS5)"}
 
 
-def _get_json(url: str, headers: dict | None = None):
-    req = urllib.request.Request(url, headers={**_UA, **(headers or {})})
+def _get_json(url: str, headers: dict | None = None, body: dict | None = None,
+              key_errors: bool = False):
+    data = json.dumps(body).encode() if body is not None else None
+    hdrs = {**_UA, **(headers or {})}
+    if data is not None:
+        hdrs["Content-Type"] = "application/json"
+        hdrs["Accept"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=hdrs)
     try:
         with urllib.request.urlopen(req, timeout=6) as resp:
             return json.load(resp)
     except urllib.error.HTTPError as e:
         log.debug("%s: HTTP %s", url.split("?")[0], e.code)
-        if e.code in (401, 403):
+        if key_errors and e.code in (401, 403):
             raise PosterKeyError() from None
     except (urllib.error.URLError, OSError, ValueError) as e:
         log.debug("%s: %s", url.split("?")[0], e)
@@ -255,28 +286,104 @@ TMDB_API = "https://api.themoviedb.org/3"
 TMDB_IMAGE = "https://image.tmdb.org/t/p/w500"
 
 
-def tmdb_poster(title: DiscTitle, key: str) -> Poster | None:
+def _tmdb_auth(key: str) -> tuple[dict, dict]:
     # A v4 "read access token" is long and goes in a header; a v3 key is a parameter.
-    if len(key) > 40:
-        headers, auth = {"Authorization": f"Bearer {key}"}, {}
-    else:
-        headers, auth = {}, {"api_key": key}
-    kinds = ("tv", "movie") if title.is_series else ("movie", "tv")
-    for kind in kinds:
-        query = urllib.parse.urlencode({"query": title.name, "include_adult": "false", **auth})
-        data = _get_json(f"{TMDB_API}/search/{kind}?{query}", headers) or {}
-        for r in data.get("results", [])[:8]:
-            found = r.get("title") or r.get("name") or ""
-            alt = r.get("original_title") or r.get("original_name") or ""
-            if not (same_title(found, title.name) or same_title(alt, title.name)):
-                continue
-            path = r.get("poster_path")
-            if kind == "tv" and title.season is not None:
-                q = urllib.parse.urlencode(auth)
-                season = _get_json(f"{TMDB_API}/tv/{r['id']}/season/{title.season}?{q}", headers) or {}
-                path = season.get("poster_path") or path
-            if path:
-                return Poster(found, TMDB_IMAGE + path, "TMDB")
+    return ({"Authorization": f"Bearer {key}"}, {}) if len(key) > 40 else ({}, {"api_key": key})
+
+
+def _tmdb_search(title: DiscTitle, key: str, kind: str) -> dict | None:
+    headers, auth = _tmdb_auth(key)
+    query = urllib.parse.urlencode({"query": title.name, "include_adult": "false", **auth})
+    data = _get_json(f"{TMDB_API}/search/{kind}?{query}", headers, key_errors=True) or {}
+    for r in data.get("results", [])[:8]:
+        found = r.get("title") or r.get("name") or ""
+        alt = r.get("original_title") or r.get("original_name") or ""
+        if same_title(found, title.name) or same_title(alt, title.name):
+            return r
+    return None
+
+
+def tmdb_season_poster(title: DiscTitle, key: str) -> Poster | None:
+    show = _tmdb_search(title, key, "tv")
+    if not show:
+        return None
+    headers, auth = _tmdb_auth(key)
+    q = urllib.parse.urlencode(auth)
+    season = _get_json(f"{TMDB_API}/tv/{show['id']}/season/{title.season}?{q}", headers) or {}
+    if season.get("poster_path"):
+        return Poster(show.get("name") or title.name, TMDB_IMAGE + season["poster_path"], "TMDB season")
+    return None
+
+
+def tmdb_poster(title: DiscTitle, key: str) -> Poster | None:
+    for kind in (("tv", "movie") if title.is_series else ("movie", "tv")):
+        r = _tmdb_search(title, key, kind)
+        if r and r.get("poster_path"):
+            return Poster(r.get("title") or r.get("name") or title.name,
+                          TMDB_IMAGE + r["poster_path"], "TMDB")
+    return None
+
+
+ANILIST = "https://graphql.anilist.co"
+_ANILIST_QUERY = """query ($q: String) { Page(perPage: 15) { media(search: $q, type: ANIME) {
+  title { romaji english } synonyms format coverImage { extraLarge large } } } }"""
+# "Season 3", "3rd Season", "Part 2" (a split season), roman numerals: what AniList puts after the name.
+_ANIME_SEASON = re.compile(r"\b(?:season\s*(\d+)|(\d+)(?:st|nd|rd|th)\s+season)\b", re.I)
+
+
+def _anime_season(name: str) -> int | None:
+    m = _ANIME_SEASON.search(name)
+    return int(m.group(1) or m.group(2)) if m else None
+
+
+def _strip_anime_season(name: str) -> str:
+    stripped = _ANIME_SEASON.sub(" ", name)
+    stripped = re.sub(r"\b(part|cour)\s*\d+\b", " ", stripped, flags=re.I)
+    if stripped == name:
+        return name.strip()
+    return re.sub(r"[\s:–]+$", "", stripped).strip()
+
+
+def anilist_season_poster(title: DiscTitle) -> Poster | None:
+    """Anime list each season as its own entry, with its own cover."""
+    results = []
+    for q in (f"{title.name} season {title.season}", title.name):
+        data = _get_json(ANILIST, body={"query": _ANILIST_QUERY, "variables": {"q": q}}) or {}
+        results = (data.get("data") or {}).get("Page", {}).get("media", []) or []
+        if results:
+            break
+    for media in results:
+        if media.get("format") not in ("TV", "TV_SHORT", "ONA", None):
+            continue
+        names = [n for n in (media["title"].get("english"), media["title"].get("romaji"))
+                 if n] + (media.get("synonyms") or [])
+        for n in names:
+            number = _anime_season(n) or 1
+            if number == title.season and same_title(_strip_anime_season(n), title.name):
+                cover = media.get("coverImage") or {}
+                url = cover.get("extraLarge") or cover.get("large")
+                if url:
+                    shown = _strip_anime_season(media["title"].get("english") or media["title"]["romaji"])
+                    return Poster(shown, url, "AniList")
+    return None
+
+
+TVMAZE = "https://api.tvmaze.com"
+
+
+def tvmaze_season_poster(title: DiscTitle) -> Poster | None:
+    q = urllib.parse.urlencode({"q": title.name})
+    shows = _get_json(f"{TVMAZE}/search/shows?{q}") or []
+    for entry in shows[:5]:
+        show = entry.get("show") or {}
+        if not same_title(show.get("name", ""), title.name):
+            continue
+        seasons = _get_json(f"{TVMAZE}/shows/{show['id']}/seasons") or []
+        for season in seasons:
+            image = season.get("image") or {}
+            if season.get("number") == title.season and (image.get("original") or image.get("medium")):
+                return Poster(show["name"], image.get("original") or image["medium"], "TVmaze season")
+        return None
     return None
 
 
@@ -298,9 +405,15 @@ def cinemeta_poster(title: DiscTitle) -> Poster | None:
 ITUNES_SEARCH = "https://itunes.apple.com/search"
 
 
-def itunes_poster(title: DiscTitle) -> Poster | None:
+def itunes_season_poster(title: DiscTitle) -> Poster | None:
+    return itunes_poster(title, exact_season=True)
+
+
+def itunes_poster(title: DiscTitle, exact_season: bool = False) -> Poster | None:
     searches = [("tvShow", "tvSeason", "collectionName"), ("movie", "movie", "trackName")]
-    if not title.is_series:
+    if exact_season:
+        searches = searches[:1]
+    elif not title.is_series:
         searches.reverse()
     for media, entity, field in searches:
         query = urllib.parse.urlencode({"term": title.name, "media": media, "entity": entity, "limit": 10})
@@ -312,7 +425,7 @@ def itunes_poster(title: DiscTitle) -> Poster | None:
         if title.season is not None:
             numbered = [r for r in results
                         if re.search(rf"\bseason {title.season}\b", r.get(field, ""), re.I)]
-            results = numbered or results
+            results = numbered if exact_season else (numbered or results)
         if results:
             best = results[0]
             name = re.sub(r",?\s*(season|series)\s*\d+.*$", "", best.get(field, ""), flags=re.I)
@@ -343,18 +456,33 @@ def wikipedia_poster(title: DiscTitle) -> Poster | None:
 
 
 def find_poster(title: DiscTitle, tmdb_key: str | None = None) -> Poster | None:
-    sources = []
+    """The poster for a disc: for a series with a season number, that season's
+    poster, from whichever source has one; otherwise (or if none does) the
+    film's or show's own poster."""
+    stages = []
+    if title.season is not None:
+        season = []
+        if tmdb_key:
+            season.append(lambda t: tmdb_season_poster(t, tmdb_key))
+        season += [anilist_season_poster, tvmaze_season_poster, itunes_season_poster]
+        stages.append(season)
+    show = []
     if tmdb_key:
-        sources.append(("TMDB", lambda t: tmdb_poster(t, tmdb_key)))
-    sources += [("Cinemeta", cinemeta_poster), ("iTunes", itunes_poster), ("Wikipedia", wikipedia_poster)]
-    for name, source in sources:
-        try:
-            found = source(title)
-        except PosterKeyError:
-            log.warning("TMDB refused the key; check it in the settings")
-            continue
-        if found:
-            log.info("poster for %r: %s (%s)", title.name, found.title, found.source)
-            return found
+        show.append(lambda t: tmdb_poster(t, tmdb_key))
+    show += [cinemeta_poster, itunes_poster, wikipedia_poster]
+    stages.append(show)
+    for stage in stages:
+        for source in stage:
+            try:
+                found = source(title)
+            except PosterKeyError:
+                log.warning("TMDB refused the key; check it in the settings")
+                continue
+            except Exception as e:  # one broken source mustn't stop the others
+                log.debug("poster source failed: %r", e)
+                continue
+            if found:
+                log.info("poster for %r: %s (%s)", title.name, found.title, found.source)
+                return found
     log.info("no poster found for %r", title.name)
     return None

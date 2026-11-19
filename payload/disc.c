@@ -72,7 +72,12 @@ static bool xml_name(const char* xml, char* out, size_t out_size) {
         out[i] = (c == '\n' || c == '\r' || c == '\t') ? ' ' : c;
     }
     out[len] = '\0';
-    return true;
+    int alnum = 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)out[i];
+        alnum += (c >= '0' && c <= '9') || ((c | 0x20) >= 'a' && (c | 0x20) <= 'z') || c >= 0x80;
+    }
+    return alnum >= 2;  // some discs carry "." or "-" instead of a title
 }
 
 static bool ends_with(const char* s, const char* suffix) {
@@ -608,6 +613,15 @@ void disc_info(char* out, size_t out_size, bool debug) {
             }
             disc_t d = {.root = roots[i], .fd = -1};
             describe_bd(&d, out, out_size);
+            // The volume label too, for discs whose title file is missing or a placeholder.
+            int fd = open_device(disc_device);
+            char label[128];
+            if (fd >= 0) {
+                if (udf_label(fd, label, sizeof(label))) {
+                    append(out, out_size, "LABEL %s\n", label, 0);
+                }
+                close(fd);
+            }
             return;
         }
         if (has(roots[i], "VIDEO_TS")) {

@@ -206,13 +206,15 @@ When the PS5's disc player (`NPXS40140`) is open, the client asks the payload ab
   Complete First Season*, *Vol. 2*).
 - **Poster and official title.** The cleaned name is looked up, and the first confident match is
   used for both the poster and the title Discord shows, so *MARVEL STUDIOS' DEADPOOL AND WOLVERINE
-  \- Ultra HD™* shows as *Deadpool & Wolverine*. Sources, in order:
-  1. [TMDB](https://www.themoviedb.org), if you set a poster key (free at
-     [themoviedb.org/settings/api](https://www.themoviedb.org/settings/api)). It has the most
-     films and shows, including anime, and gives the right season's poster for a series.
-  2. Cinemeta, Stremio's IMDb-based catalogue. No key needed.
-  3. Apple's iTunes catalogue. No key needed.
-  4. The film's or show's Wikipedia article.
+  \- Ultra HD™* shows as *Deadpool & Wolverine*. Edition words (*10th Anniversary Edition*,
+  *Director's Cut*) are left out of the search. A disc whose title is a placeholder (such as `.`)
+  is looked up by its volume label instead.
+  - For a series with a season number, that season's poster comes first, from TMDB (with a key),
+    [AniList](https://anilist.co) (anime, where every season has its own cover),
+    [TVmaze](https://www.tvmaze.com), or iTunes, whichever has it.
+  - Otherwise, or if no season poster is found, the film's or show's own poster: TMDB (with a
+    poster key, free at [themoviedb.org/settings/api](https://www.themoviedb.org/settings/api)),
+    then Cinemeta (Stremio's IMDb-based catalogue), iTunes, and Wikipedia.
 - **Series.** The season and disc go on the card's last line, e.g. *Season 3 · Disc 1 ·
   Blu-ray*. Which episode is playing isn't something the console reports, so episode names
   aren't shown.
@@ -284,7 +286,8 @@ them.
   icons.
 - Posters from [TMDB](https://www.themoviedb.org) (this product uses the TMDB API but is not
   endorsed or certified by TMDB), [Cinemeta](https://v3-cinemeta.strem.io), Apple's
-  [iTunes Search API](https://performance-partners.apple.com/search-api) and Wikipedia.
+  [iTunes Search API](https://performance-partners.apple.com/search-api),
+  [AniList](https://anilist.co), [TVmaze](https://www.tvmaze.com) and Wikipedia.
 - Fallback PlayStation logo from [dashboard-icons](https://github.com/homarr-labs/dashboard-icons)
   (Apache 2.0).
 
