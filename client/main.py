@@ -3,8 +3,8 @@ from titles import TitleInfo, title_from_param, lookup_ps4_title, store_image_fo
 from discord_games import GameList
 from artwork import find_artwork, ArtworkError, KINDS as ART_KINDS
 from homebrew import homebrew_icon
-from media import (DISC_PLAYER, system_app, app_kind, clean_disc_name, tidy_case,
-                   find_poster)
+from media import (DISC_PLAYER, system_app, app_kind, clean_disc_name, clean_label,
+                   tidy_case, find_poster)
 import ps5sx2
 from ps5sx2 import EmulatorAPI, is_ps5sx2
 from discord_ipc import DiscordIPC, DiscordUnavailable, APP_ID, default_discord_path
@@ -294,10 +294,15 @@ class PresenceClient:
     def _show_disc(self, state: GameState) -> None:
         """A movie or TV disc in the Blu-ray player."""
         try:
-            disc = fetch_disc(self.host, self.port)
+            disc = fetch_disc(self.host, self.port, debug=log.isEnabledFor(logging.DEBUG))
         except ConsoleUnreachable:
             disc = None
-        if disc is None or disc.kind == "NONE":
+        if disc is None:
+            log.warning("the payload didn't answer the DISC question: send this version's "
+                        "presence.elf to the console")
+        elif not disc.name:
+            log.info("disc reply: %r", disc.raw)
+        if disc is None or (disc.kind == "NONE" and not disc.label):
             # Not readable yet, or a payload that predates the DISC command.
             self.disc_retries = 0 if self.disc_retries >= DISC_RETRIES else self.disc_retries + 1
         else:
@@ -306,8 +311,8 @@ class PresenceClient:
 
         label = {"BD": "Blu-ray", "DVD": "DVD"}.get(disc.kind)
         name, poster = None, None
-        if disc.name:
-            name = tidy_case(clean_disc_name(disc.name))
+        if disc.name or disc.label:
+            name = tidy_case(clean_disc_name(disc.name) if disc.name else clean_label(disc.label))
             if name not in self.posters:
                 self.posters[name] = find_poster(name)
             if self.posters[name]:

@@ -79,6 +79,16 @@ _DISC_NOISE = re.compile(
     re.I)
 
 
+_LABEL_TAIL = re.compile(r"(\s+(BD|BD25|BD50|BD66|BD100|UHD|US|USA|UK|EU|EUR|NA|DE|FR|"
+                         r"DISC\s*\d|DISK\s*\d|D\d|WS|FS|R\d))+$", re.I)
+
+
+def clean_label(label: str) -> str:
+    """A volume name: 'THE_BACKROOMS_BD' -> 'THE BACKROOMS'."""
+    name = re.sub(r"[_.]+", " ", label).strip()
+    return _LABEL_TAIL.sub("", name).strip() or name
+
+
 def clean_disc_name(name: str) -> str:
     """'THE BACKROOMS &amp; [Blu-ray]' -> 'THE BACKROOMS &'."""
     name = (name.replace("&amp;", "&").replace("&apos;", "'").replace("&quot;", '"')

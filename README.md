@@ -209,8 +209,15 @@ When the PS5's disc player (`NPXS40140`) is open, the client asks the payload ab
   is, so trailers, menus, pausing and skipping make the bar drift; it disappears once the
   estimated end has passed. Turn it off with the setting or `--no-progress`.
 
-This needs the payload from this version; with an older payload, a disc shows as *Blu-ray Disc
-Player*.
+If the disc isn't mounted anywhere the payload can see, it reads the files straight off the drive
+(`/dev/cd0`), and failing that uses the disc's volume name ("THE_BACKROOMS" becomes "The
+Backrooms").
+
+This needs the payload from this version. Sending it replaces a presence payload that is already
+running. With an older payload, a disc shows as *Blu-ray Disc Player*.
+
+If a disc still shows as *Blu-ray Disc Player*, run the CLI with `-v`: it logs the payload's
+answer, including where it looked for the disc (`MOUNT`, `ROOT` and `DEVICE` lines).
 
 Streaming apps (Netflix, YouTube, Disney+, Prime Video, Crunchyroll, Max, Plex and others) show as
 *Watching* the app, and music apps such as Spotify as *Listening to* it. Which show or song is
