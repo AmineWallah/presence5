@@ -210,11 +210,21 @@ When the PS5's disc player (`NPXS40140`) is open, the client asks the payload ab
   *Director's Cut*) are left out of the search. A disc whose title is a placeholder (such as `.`)
   is looked up by its volume label instead.
   - For a series with a season number, that season's poster comes first, from TMDB (with a key),
-    [AniList](https://anilist.co) (anime, where every season has its own cover),
-    [TVmaze](https://www.tvmaze.com), or iTunes, whichever has it.
+    [AniList](https://anilist.co) (anime, where every season has its own cover; sequels with
+    names of their own are found by following the sequel links), [TVmaze](https://www.tvmaze.com),
+    iTunes, or the season's Wikipedia article, whichever has it. A poster for a different season
+    is never used.
   - Otherwise, or if no season poster is found, the film's or show's own poster: TMDB (with a
     poster key, free at [themoviedb.org/settings/api](https://www.themoviedb.org/settings/api)),
     then Cinemeta (Stremio's IMDb-based catalogue), iTunes, and Wikipedia.
+  - Discs often shorten the name (*ReZero*): a database title that starts with the disc's name
+    counts as a match, and the season is then looked up again under the official title.
+  - The season and disc numbers are read from both the title and the volume label
+    (*Dexter: Season 5* + `DEXTER_S5_D2`), in any of the usual spellings (`S1D3`, *Season 1 Disc
+    3*, *The Complete First Season*).
+
+  To see how a name is read and what each source answers, run
+  `presence5-cli --poster-test "Dexter S5 D1"`.
 - **Series.** The season and disc go on the card's last line, e.g. *Season 3 · Disc 1 ·
   Blu-ray*. Which episode is playing isn't something the console reports, so episode names
   aren't shown.

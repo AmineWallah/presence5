@@ -3,7 +3,7 @@ from titles import TitleInfo, title_from_param, lookup_ps4_title, store_image_fo
 from discord_games import GameList
 from artwork import find_artwork, ArtworkError, KINDS as ART_KINDS
 from homebrew import homebrew_icon
-from media import DISC_PLAYER, system_app, app_kind, parse_disc_title, find_poster, is_generic
+from media import DISC_PLAYER, system_app, app_kind, find_poster, title_of_disc
 import ps5sx2
 from ps5sx2 import EmulatorAPI, is_ps5sx2
 from discord_ipc import DiscordIPC, DiscordUnavailable, APP_ID, default_discord_path
@@ -95,7 +95,7 @@ class PresenceClient:
         self.console_image = pick_console_image(logo_url or None)
         self.tmdb_key = tmdb_key or None  # TMDB, for movie and TV posters
         self.disc_retries = 0
-        self.posters: dict[str, object] = {}
+        self.posters: dict[tuple, object] = {}
         self.menu_text = MENU_TEXT
         self.emu = EmulatorAPI(host)  # PS5SX2's settings page, for the PS2 game playing
 
@@ -309,21 +309,12 @@ class PresenceClient:
             fmt = {"DVD": "DVD"}.get(disc.kind)
         title, poster, shown = None, None, None
         log.info("disc metadata: name %r, label %r", disc.name, disc.label)
-        # The disc's own title, unless it's a placeholder such as "." or "BLU-RAY";
-        # then the volume label.
-        raw, from_label = None, False
-        if not is_generic(disc.name):
-            raw = disc.name
-        elif not is_generic(disc.label):
-            raw, from_label = disc.label, True
-        if raw:
-            title = parse_disc_title(raw, from_label=from_label)
-            if is_generic(title.name):
-                title = None
+        title = title_of_disc(disc.name, disc.label)
         if title:
-            if title.name not in self.posters:
-                self.posters[title.name] = find_poster(title, self.tmdb_key)
-            found = self.posters[title.name]
+            cache_key = (title.name, title.season)
+            if cache_key not in self.posters:
+                self.posters[cache_key] = find_poster(title, self.tmdb_key)
+            found = self.posters[cache_key]
             shown = found.title if found else title.name
             poster = found.url if found else None
         since = int(time.time()) - state.elapsed
@@ -475,6 +466,18 @@ def build_emulator_menu_activity(since: int, console_image: str = CONSOLE_IMAGE)
     return activity
 
 
+def poster_test(name: str, tmdb_key: str | None) -> None:
+    title = title_of_disc(name, None)
+    if title is None:
+        print(f"{name!r} is a placeholder, not a title")
+        return
+    print(f"read as: {title.name!r}  {title.detail() or '(no season or disc number)'}")
+    print("TMDB key: " + ("set" if tmdb_key else "not set"))
+    report: list[str] = []
+    find_poster(title, tmdb_key, report)
+    print("\n".join(report))
+
+
 def valid_ipv4(ip_str: str) -> str:
     """For argparse validation"""
     try:
@@ -503,7 +506,11 @@ def main():
         description='A Discord Rich Presence client for PlayStation 5 game activity display'
     )
 
-    parser.add_argument('ps5_ip', type=valid_ipv4, help="Target PS5 IP Address (e.g, 192.168.1.1)")
+    parser.add_argument('ps5_ip', type=valid_ipv4, nargs='?',
+                        help="Target PS5 IP Address (e.g, 192.168.1.1)")
+    parser.add_argument('--poster-test', metavar='NAME',
+                        help="Show how a disc name is read and what every poster source "
+                             "answers for it, then exit. Example: --poster-test \"Dexter S5 D1\"")
     parser.add_argument('--discord', '-d', default=None, metavar='PATH',
                         help="Path to Discord's IPC socket or pipe, if auto-detection fails "
                              f"(usually {default_discord_path()})".replace('%', '%%'))
@@ -530,6 +537,12 @@ def main():
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         datefmt="%H:%M:%S",
     )
+
+    if args.poster_test:
+        poster_test(args.poster_test, args.tmdb_key)
+        return
+    if not args.ps5_ip:
+        parser.error("the PS5's IP address is required")
 
     client = PresenceClient(args.ps5_ip, PAYLOAD_PORT, args.discord,
                             show_menu=not args.no_menu, sgdb_key=args.sgdb_key, art_kind=args.art,

@@ -174,6 +174,11 @@ def parse_disc_title(raw: str, from_label: bool = False) -> DiscTitle:
     if from_label:
         name = re.sub(r"[_.]+", " ", name)
 
+    # Numbers written without spaces: "S1D3", "SEASON2", "DISC3", "2DISC".
+    name = re.sub(r"(?i)\bS(\d{1,2})[\s._-]*D(\d{1,2})\b", r"S\1 D\2", name)
+    name = re.sub(r"(?i)\b(season|series|disc|disk|volume|vol)(\d)", r"\1 \2", name)
+    name = re.sub(r"(?i)(\d)(disc|disk)\b", r"\1 \2", name)
+
     found = {}
     m = _ORDINAL_SEASON.search(name)
     if m:
@@ -219,20 +224,46 @@ def tidy_case(name: str) -> str:
     return name
 
 
+def merge_titles(main: DiscTitle | None, other: DiscTitle | None) -> DiscTitle | None:
+    """The title from the disc's metadata, with numbers the volume label adds
+    ("Dexter: Season 5" + "DEXTER_S5_D2" -> season 5, disc 2)."""
+    if main is None or other is None:
+        return main or other
+    return DiscTitle(main.name,
+                     main.season if main.season is not None else other.season,
+                     main.disc if main.disc is not None else other.disc,
+                     main.volume if main.volume is not None else other.volume)
+
+
+def title_of_disc(name: str | None, label: str | None) -> DiscTitle | None:
+    """What a disc is, from its metadata title and its volume label. The title
+    wins unless it's a placeholder such as "."; the label fills in season and
+    disc numbers the title leaves out."""
+    from_name = parse_disc_title(name) if not is_generic(name) else None
+    from_label = parse_disc_title(label, from_label=True) if not is_generic(label) else None
+    if from_name and is_generic(from_name.name):
+        from_name = None
+    if from_label and is_generic(from_label.name):
+        from_label = None
+    return merge_titles(from_name, from_label)
+
+
 # ---------------------------------------------------------------------------
 # Posters
 #
-# Tried in order, the first confident match wins:
-#   1. TMDB, if a key is set: the biggest film and TV database, season posters too.
-#   2. Cinemeta (Stremio's IMDb-based catalogue): no key, films and series.
-#   3. Apple's iTunes catalogue: no key.
-#   4. Wikipedia: the article's lead image, for anything the others lack.
+# For a series with a season number, that season's poster is looked for first:
+#   TMDB (with a key), AniList (anime), TVmaze, iTunes, Wikipedia's season article.
+# Otherwise, or when no source has the season, the film's or show's own poster:
+#   TMDB (with a key), Cinemeta (Stremio's IMDb-based catalogue), iTunes, Wikipedia.
 
 @dataclass
 class Poster:
     title: str   # the official title
     url: str
     source: str
+
+
+_STOP = {"the", "a", "an", "of", "and", "in", "on", "to", "for"}
 
 
 def _key(name: str) -> str:
@@ -244,18 +275,57 @@ def _key(name: str) -> str:
     return re.sub(r"\s+", " ", name).strip()
 
 
-def same_title(found: str, wanted: str) -> bool:
+def match_score(found: str, wanted: str) -> int:
+    """How well a database title fits the disc's name.
+
+    3: the same title, ignoring case, punctuation and spacing ("FIGHTCLUB").
+    2: one is the start of the other, by whole words: the disc says "ReZero",
+       the database "Re:ZERO -Starting Life in Another World-".
+    1: every word of the disc's name is in the title, and they are most of it.
+    0: something else.
+    """
     a, b = _key(found), _key(wanted)
     if not a or not b:
-        return False
-    if a == b or a.replace(" ", "") == b.replace(" ", ""):  # "FIGHTCLUB" labels
-        return True
-    # "Re:ZERO -Starting Life in Another World-" vs "Re:ZERO", or a subtitle on one side.
-    short, long_ = sorted((a, b), key=len)
-    return long_.startswith(short + " ") and len(short) >= max(4, len(long_) * 0.4)
+        return 0
+    if a.replace(" ", "") == b.replace(" ", ""):
+        return 3
+    for long_, short in ((a, b), (b, a)):
+        flat = short.replace(" ", "")
+        if len(flat) < 4:
+            continue
+        joined = ""
+        for word in long_.split():
+            joined += word
+            if joined == flat:
+                return 2
+            if len(joined) >= len(flat):
+                break
+    wa = [w for w in a.split() if w not in _STOP]
+    wb = [w for w in b.split() if w not in _STOP]
+    if len(wb) >= 2 and set(wb) <= set(wa) and len(wb) * 2 >= len(wa):
+        return 1
+    return 0
+
+
+def same_title(found: str, wanted: str) -> bool:
+    return match_score(found, wanted) >= 2
+
+
+def best_match(items, names_of, wanted: str, least: int = 1):
+    """The item whose name fits best; the earlier one (the search's own ranking) on a tie."""
+    best, best_score = None, least - 1
+    for item in items:
+        score = max((match_score(n, wanted) for n in names_of(item) if n), default=0)
+        if score > best_score:
+            best, best_score = item, score
+    return best
 
 
 _UA = {"User-Agent": "presence5 (Discord Rich Presence for PS5)"}
+
+
+class PosterKeyError(Exception):
+    pass
 
 
 def _get_json(url: str, headers: dict | None = None, body: dict | None = None,
@@ -267,7 +337,7 @@ def _get_json(url: str, headers: dict | None = None, body: dict | None = None,
         hdrs["Accept"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=hdrs)
     try:
-        with urllib.request.urlopen(req, timeout=6) as resp:
+        with urllib.request.urlopen(req, timeout=8) as resp:
             return json.load(resp)
     except urllib.error.HTTPError as e:
         log.debug("%s: HTTP %s", url.split("?")[0], e.code)
@@ -278,9 +348,7 @@ def _get_json(url: str, headers: dict | None = None, body: dict | None = None,
     return None
 
 
-class PosterKeyError(Exception):
-    pass
-
+# --- TMDB ---------------------------------------------------------------------
 
 TMDB_API = "https://api.themoviedb.org/3"
 TMDB_IMAGE = "https://image.tmdb.org/t/p/w500"
@@ -295,12 +363,9 @@ def _tmdb_search(title: DiscTitle, key: str, kind: str) -> dict | None:
     headers, auth = _tmdb_auth(key)
     query = urllib.parse.urlencode({"query": title.name, "include_adult": "false", **auth})
     data = _get_json(f"{TMDB_API}/search/{kind}?{query}", headers, key_errors=True) or {}
-    for r in data.get("results", [])[:8]:
-        found = r.get("title") or r.get("name") or ""
-        alt = r.get("original_title") or r.get("original_name") or ""
-        if same_title(found, title.name) or same_title(alt, title.name):
-            return r
-    return None
+    return best_match(data.get("results", [])[:10],
+                      lambda r: (r.get("title"), r.get("name"), r.get("original_title"),
+                                 r.get("original_name")), title.name)
 
 
 def tmdb_season_poster(title: DiscTitle, key: str) -> Poster | None:
@@ -324,165 +389,301 @@ def tmdb_poster(title: DiscTitle, key: str) -> Poster | None:
     return None
 
 
+# --- AniList (anime: every season is its own entry, with its own cover) ----------
+
 ANILIST = "https://graphql.anilist.co"
-_ANILIST_QUERY = """query ($q: String) { Page(perPage: 15) { media(search: $q, type: ANIME) {
-  title { romaji english } synonyms format coverImage { extraLarge large } } } }"""
-# "Season 3", "3rd Season", "Part 2" (a split season), roman numerals: what AniList puts after the name.
-_ANIME_SEASON = re.compile(r"\b(?:season\s*(\d+)|(\d+)(?:st|nd|rd|th)\s+season)\b", re.I)
+_ANILIST_FIELDS = ("id format startDate { year month } title { romaji english } synonyms "
+                   "coverImage { extraLarge large } "
+                   "relations { edges { relationType node { id type format } } }")
+_ANILIST_SEARCH = ("query ($q: String) { Page(perPage: 20) { media(search: $q, type: ANIME) { "
+                   + _ANILIST_FIELDS + " } } }")
+_ANILIST_BY_ID = "query ($id: Int) { Media(id: $id) { " + _ANILIST_FIELDS + " } }"
+_SERIES_FORMATS = ("TV", "TV_SHORT", "ONA")
+_ROMAN = {"ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6, "vii": 7, "viii": 8, "ix": 9, "x": 10}
+# How sequels are numbered: "Season 3", "3rd Season", "Overlord III", "My Hero Academia 4".
+_SEASON_WORD = re.compile(r"\b(?:season\s*(\d{1,2})|(\d{1,2})(?:st|nd|rd|th)\s+season)\b", re.I)
+_SEASON_TAIL = re.compile(r"\s+(?:([2-9])|(ii|iii|iv|v|vi|vii|viii|ix|x))$", re.I)
+_PART = re.compile(r"\b(?:part|cour)\s*(\d+|ii|iii)\b|\b2nd cour\b", re.I)
 
 
-def _anime_season(name: str) -> int | None:
-    m = _ANIME_SEASON.search(name)
-    return int(m.group(1) or m.group(2)) if m else None
+def split_season(name: str) -> tuple[str, int | None]:
+    """('Overlord', 3) from 'Overlord III'; (name, None) when the name has no number."""
+    name = _PART.sub(" ", name).strip()
+    m = _SEASON_WORD.search(name)
+    if m:
+        base = re.sub(r"[\s:–]+$", "", name[:m.start()] + name[m.end():]).strip()
+        return base, int(m.group(1) or m.group(2))
+    m = _SEASON_TAIL.search(name)
+    if m:
+        number = int(m.group(1)) if m.group(1) else _ROMAN[m.group(2).lower()]
+        return name[:m.start()].strip(), number
+    return name, None
 
 
-def _strip_anime_season(name: str) -> str:
-    stripped = _ANIME_SEASON.sub(" ", name)
-    stripped = re.sub(r"\b(part|cour)\s*\d+\b", " ", stripped, flags=re.I)
-    if stripped == name:
-        return name.strip()
-    return re.sub(r"[\s:–]+$", "", stripped).strip()
+def _ani_names(media: dict) -> list[str]:
+    t = media.get("title") or {}
+    return [n for n in (t.get("english"), t.get("romaji")) if n] + (media.get("synonyms") or [])
+
+
+def _ani_started(media: dict) -> tuple:
+    d = media.get("startDate") or {}
+    return (d.get("year") or 9999, d.get("month") or 99)
+
+
+def _ani_cover(media: dict) -> str | None:
+    cover = media.get("coverImage") or {}
+    return cover.get("extraLarge") or cover.get("large")
+
+
+def _ani_season_fit(media: dict, wanted: str) -> tuple[int, int | None]:
+    """(how well the name fits, the season number in the name) for an entry."""
+    best = (0, None)
+    for n in _ani_names(media):
+        base, number = split_season(n)
+        score = match_score(base, wanted)
+        if score > best[0]:
+            best = (score, number)
+    return best
 
 
 def anilist_season_poster(title: DiscTitle) -> Poster | None:
-    """Anime list each season as its own entry, with its own cover."""
-    results = []
-    for q in (f"{title.name} season {title.season}", title.name):
-        data = _get_json(ANILIST, body={"query": _ANILIST_QUERY, "variables": {"q": q}}) or {}
-        results = (data.get("data") or {}).get("Page", {}).get("media", []) or []
-        if results:
-            break
-    for media in results:
-        if media.get("format") not in ("TV", "TV_SHORT", "ONA", None):
-            continue
-        names = [n for n in (media["title"].get("english"), media["title"].get("romaji"))
-                 if n] + (media.get("synonyms") or [])
-        for n in names:
-            number = _anime_season(n) or 1
-            if number == title.season and same_title(_strip_anime_season(n), title.name):
-                cover = media.get("coverImage") or {}
-                url = cover.get("extraLarge") or cover.get("large")
-                if url:
-                    shown = _strip_anime_season(media["title"].get("english") or media["title"]["romaji"])
-                    return Poster(shown, url, "AniList")
+    data = _get_json(ANILIST, body={"query": _ANILIST_SEARCH, "variables": {"q": title.name}}) or {}
+    results = [m for m in (data.get("data") or {}).get("Page", {}).get("media", []) or []
+               if m.get("format") in _SERIES_FORMATS]
+    fits = [(m, *_ani_season_fit(m, title.name)) for m in results]
+    fits = [f for f in fits if f[1] >= 2]
+    if not fits:
+        return None
+
+    def pick(season: int):
+        # Entries with no number in the name are the first season (or a
+        # differently named sequel: the earliest one is the first season).
+        same = [f for f in fits if (f[2] or 1) == season]
+        if season == 1:
+            same = [f for f in same if f[2] is None] or same
+        # The first half of a split season before its "Part 2".
+        same.sort(key=lambda f: (any(_PART.search(n) for n in _ani_names(f[0])), -f[1],
+                                 _ani_started(f[0])))
+        return same[0][0] if same else None
+
+    first = pick(1) or min(fits, key=lambda f: _ani_started(f[0]))[0]
+    shown = split_season((first.get("title") or {}).get("english") or _ani_names(first)[0])[0]
+    found = pick(title.season)
+    source = "AniList"
+    if not found and title.season > 1:
+        found = _ani_follow_sequels(first, title.season)
+        source = "AniList sequels"
+    if found and _ani_cover(found):
+        return Poster(shown, _ani_cover(found), source)
     return None
 
+
+def _ani_follow_sequels(first: dict, season: int) -> dict | None:
+    """Season N by walking the 'sequel' links from the first season, for sequels
+    with names of their own. Films and specials on the way aren't counted, and
+    neither is the second half of a split season."""
+    current, count = first, 1
+    for _ in range(16):
+        sequels = [e["node"] for e in ((current.get("relations") or {}).get("edges") or [])
+                   if e.get("relationType") == "SEQUEL" and (e.get("node") or {}).get("type") == "ANIME"]
+        if not sequels:
+            return None
+        sequels.sort(key=lambda n: n.get("format") not in _SERIES_FORMATS)
+        data = _get_json(ANILIST, body={"query": _ANILIST_BY_ID, "variables": {"id": sequels[0]["id"]}}) or {}
+        current = (data.get("data") or {}).get("Media")
+        if not current:
+            return None
+        if current.get("format") not in _SERIES_FORMATS:
+            continue
+        names = _ani_names(current)
+        numbered = [n for n in (split_season(x)[1] for x in names) if n]
+        if numbered:
+            count = numbered[0]
+        elif not any(_PART.search(n) for n in names):
+            count += 1
+        if count == season:
+            return current
+        if count > season:
+            return None
+    return None
+
+
+# --- TVmaze -------------------------------------------------------------------
 
 TVMAZE = "https://api.tvmaze.com"
 
 
 def tvmaze_season_poster(title: DiscTitle) -> Poster | None:
     q = urllib.parse.urlencode({"q": title.name})
-    shows = _get_json(f"{TVMAZE}/search/shows?{q}") or []
-    for entry in shows[:5]:
-        show = entry.get("show") or {}
-        if not same_title(show.get("name", ""), title.name):
-            continue
-        seasons = _get_json(f"{TVMAZE}/shows/{show['id']}/seasons") or []
-        for season in seasons:
-            image = season.get("image") or {}
-            if season.get("number") == title.season and (image.get("original") or image.get("medium")):
-                return Poster(show["name"], image.get("original") or image["medium"], "TVmaze season")
+    shows = [e.get("show") or {} for e in (_get_json(f"{TVMAZE}/search/shows?{q}") or [])[:8]]
+    show = best_match(shows, lambda s: (s.get("name"),), title.name)
+    if not show:
         return None
+    for season in _get_json(f"{TVMAZE}/shows/{show['id']}/seasons") or []:
+        image = season.get("image") or {}
+        if season.get("number") == title.season and (image.get("original") or image.get("medium")):
+            return Poster(show["name"], image.get("original") or image["medium"], "TVmaze season")
     return None
 
+
+# --- Cinemeta -------------------------------------------------------------------
 
 CINEMETA = "https://v3-cinemeta.strem.io/catalog/{kind}/top/search={query}.json"
 
 
 def cinemeta_poster(title: DiscTitle) -> Poster | None:
-    kinds = ("series", "movie") if title.is_series else ("movie", "series")
-    for kind in kinds:
+    for kind in (("series", "movie") if title.is_series else ("movie", "series")):
         url = CINEMETA.format(kind=kind, query=urllib.parse.quote(title.name))
-        data = _get_json(url) or {}
-        for meta in data.get("metas", [])[:8]:
-            if same_title(meta.get("name", ""), title.name) and meta.get("poster"):
-                poster = meta["poster"].replace("/poster/small/", "/poster/medium/")
-                return Poster(meta["name"], poster, "Cinemeta")
+        metas = [m for m in ((_get_json(url) or {}).get("metas") or [])[:10] if m.get("poster")]
+        meta = best_match(metas, lambda m: (m.get("name"),), title.name)
+        if meta:
+            return Poster(meta["name"], meta["poster"].replace("/poster/small/", "/poster/medium/"),
+                          "Cinemeta")
     return None
 
 
+# --- iTunes -------------------------------------------------------------------
+
 ITUNES_SEARCH = "https://itunes.apple.com/search"
+_ITUNES_SEASON = re.compile(r",?\s*(?:season|series)\s*(\d+).*$", re.I)
+
+
+def _itunes(term: str, media: str, entity: str) -> list[dict]:
+    query = urllib.parse.urlencode({"term": term, "media": media, "entity": entity, "limit": 50})
+    results = (_get_json(f"{ITUNES_SEARCH}?{query}") or {}).get("results") or []
+    return [r for r in results if r.get("artworkUrl100")]
+
+
+def _itunes_art(r: dict) -> str:
+    return r["artworkUrl100"].replace("100x100bb", "600x600bb")
 
 
 def itunes_season_poster(title: DiscTitle) -> Poster | None:
-    return itunes_poster(title, exact_season=True)
-
-
-def itunes_poster(title: DiscTitle, exact_season: bool = False) -> Poster | None:
-    searches = [("tvShow", "tvSeason", "collectionName"), ("movie", "movie", "trackName")]
-    if exact_season:
-        searches = searches[:1]
-    elif not title.is_series:
-        searches.reverse()
-    for media, entity, field in searches:
-        query = urllib.parse.urlencode({"term": title.name, "media": media, "entity": entity, "limit": 10})
-        data = _get_json(f"{ITUNES_SEARCH}?{query}") or {}
-        results = [r for r in data.get("results", [])
-                   if r.get("artworkUrl100") and same_title(
-                       re.sub(r",?\s*(season|series)\s*\d+.*$", "", r.get(field, ""), flags=re.I),
-                       title.name)]
-        if title.season is not None:
-            numbered = [r for r in results
-                        if re.search(rf"\bseason {title.season}\b", r.get(field, ""), re.I)]
-            results = numbered if exact_season else (numbered or results)
-        if results:
-            best = results[0]
-            name = re.sub(r",?\s*(season|series)\s*\d+.*$", "", best.get(field, ""), flags=re.I)
-            return Poster(name or title.name, best["artworkUrl100"].replace("100x100bb", "600x600bb"),
-                          "iTunes")
+    seasons = []
+    for r in _itunes(f"{title.name} season {title.season}", "tvShow", "tvSeason"):
+        m = _ITUNES_SEASON.search(r.get("collectionName", ""))
+        if m and int(m.group(1)) == title.season:
+            seasons.append(r)
+    best = best_match(seasons, lambda r: (_ITUNES_SEASON.sub("", r.get("collectionName", "")),
+                                          r.get("artistName")), title.name, least=2)
+    if best:
+        return Poster(best.get("artistName") or title.name, _itunes_art(best), "iTunes season")
     return None
 
 
+def itunes_poster(title: DiscTitle) -> Poster | None:
+    searches = [("tvShow", "tvSeason", "collectionName"), ("movie", "movie", "trackName")]
+    if not title.is_series:
+        searches.reverse()
+    for media, entity, field in searches:
+        best = best_match(_itunes(title.name, media, entity),
+                          lambda r: (_ITUNES_SEASON.sub("", r.get(field, "")),), title.name, least=2)
+        if best:
+            return Poster(_ITUNES_SEASON.sub("", best.get(field, "")) or title.name,
+                          _itunes_art(best), "iTunes")
+    return None
+
+
+# --- Wikipedia -------------------------------------------------------------------
+
 WIKI_API = "https://en.wikipedia.org/w/api.php"
-_SCREEN = re.compile(r"\b(film|movie|television|tv series|miniseries|series|anime|documentary)\b", re.I)
+_SCREEN = re.compile(r"\b(film|movie|television|tv series|miniseries|series|anime|documentary|season)\b", re.I)
 
 
-def wikipedia_poster(title: DiscTitle) -> Poster | None:
+def _wiki_search(search: str) -> list[dict]:
     query = urllib.parse.urlencode({
         "action": "query", "format": "json", "formatversion": 2,
-        "generator": "search", "gsrsearch": f"{title.name} film OR series", "gsrlimit": 8,
+        "generator": "search", "gsrsearch": search, "gsrlimit": 10,
         "prop": "pageimages|description", "piprop": "thumbnail", "pithumbsize": 600,
         "pilicense": "any",
     })
     pages = (_get_json(f"{WIKI_API}?{query}") or {}).get("query", {}).get("pages", [])
-    for page in sorted(pages, key=lambda p: p.get("index", 99)):
-        name = re.sub(r"\s*\([^)]*\)$", "", page.get("title", ""))  # "Backrooms (film)"
-        thumb = page.get("thumbnail", {}).get("source")
-        about = page.get("description", "") + " " + page.get("title", "")
-        if thumb and _key(name) == _key(title.name) and _SCREEN.search(about):
-            return Poster(name, thumb, "Wikipedia")
+    return sorted(pages, key=lambda p: p.get("index", 99))
+
+
+def _wiki_bare(title: str) -> str:
+    return re.sub(r"\s*\([^)]*\)$", "", title)  # "Backrooms (film)" -> "Backrooms"
+
+
+def wikipedia_season_poster(title: DiscTitle) -> Poster | None:
+    """The season's own article ("Dexter season 5"), whose picture is its cover."""
+    pattern = re.compile(rf"^(.+?),?\s*\(?(?:season|series) {title.season}\)?$", re.I)
+    pages = []
+    for page in _wiki_search(f"{title.name} season {title.season}"):
+        m = pattern.match(page.get("title", ""))
+        if m and page.get("thumbnail", {}).get("source"):
+            pages.append((page, _wiki_bare(m.group(1))))
+    best = best_match(pages, lambda p: (p[1],), title.name, least=2)
+    if best:
+        return Poster(best[1], best[0]["thumbnail"]["source"], "Wikipedia season")
     return None
 
 
-def find_poster(title: DiscTitle, tmdb_key: str | None = None) -> Poster | None:
-    """The poster for a disc: for a series with a season number, that season's
-    poster, from whichever source has one; otherwise (or if none does) the
-    film's or show's own poster."""
-    stages = []
+def wikipedia_poster(title: DiscTitle) -> Poster | None:
+    pages = [p for p in _wiki_search(f"{title.name} film OR series")
+             if p.get("thumbnail", {}).get("source")
+             and _SCREEN.search(p.get("description", "") + " " + p.get("title", ""))]
+    best = best_match(pages, lambda p: (_wiki_bare(p.get("title", "")),), title.name, least=3)
+    if best:
+        return Poster(_wiki_bare(best["title"]), best["thumbnail"]["source"], "Wikipedia")
+    return None
+
+
+# --- Putting them together -----------------------------------------------------------
+
+def _season_sources(tmdb_key: str | None) -> list:
+    sources = [("TMDB season", lambda t: tmdb_season_poster(t, tmdb_key))] if tmdb_key else []
+    return sources + [("AniList", anilist_season_poster), ("TVmaze season", tvmaze_season_poster),
+                      ("iTunes season", itunes_season_poster),
+                      ("Wikipedia season", wikipedia_season_poster)]
+
+
+def _title_sources(tmdb_key: str | None) -> list:
+    sources = [("TMDB", lambda t: tmdb_poster(t, tmdb_key))] if tmdb_key else []
+    return sources + [("Cinemeta", cinemeta_poster), ("iTunes", itunes_poster),
+                      ("Wikipedia", wikipedia_poster)]
+
+
+def _first(sources: list, title: DiscTitle, report: list | None) -> Poster | None:
+    chosen = None
+    for name, source in sources:
+        try:
+            found = source(title)
+            note = f"{found.title} -> {found.url}" if found else "nothing"
+        except PosterKeyError:
+            log.warning("TMDB refused the key; check it in the settings")
+            found, note = None, "key refused"
+        except Exception as e:  # one broken source mustn't stop the others
+            log.debug("poster source %s failed: %r", name, e)
+            found, note = None, f"error: {e!r}"
+        if report is not None:
+            report.append(f"  {name:17} [{title.name}]: {note}")
+        if found and chosen is None:
+            chosen = found
+            if report is None:
+                break
+    return chosen
+
+
+def find_poster(title: DiscTitle, tmdb_key: str | None = None,
+                report: list | None = None) -> Poster | None:
+    """The poster for a disc. With report (a list), every source is tried and
+    what each answered is added to it."""
+    season = None
     if title.season is not None:
-        season = []
-        if tmdb_key:
-            season.append(lambda t: tmdb_season_poster(t, tmdb_key))
-        season += [anilist_season_poster, tvmaze_season_poster, itunes_season_poster]
-        stages.append(season)
-    show = []
-    if tmdb_key:
-        show.append(lambda t: tmdb_poster(t, tmdb_key))
-    show += [cinemeta_poster, itunes_poster, wikipedia_poster]
-    stages.append(show)
-    for stage in stages:
-        for source in stage:
-            try:
-                found = source(title)
-            except PosterKeyError:
-                log.warning("TMDB refused the key; check it in the settings")
-                continue
-            except Exception as e:  # one broken source mustn't stop the others
-                log.debug("poster source failed: %r", e)
-                continue
-            if found:
-                log.info("poster for %r: %s (%s)", title.name, found.title, found.source)
-                return found
-    log.info("no poster found for %r", title.name)
-    return None
+        season = _first(_season_sources(tmdb_key), title, report)
+    show = None
+    if season is None or report is not None:
+        show = _first(_title_sources(tmdb_key), title, report)
+    # The disc may abbreviate ("ReZero"): try the season again under the official name.
+    if title.season is not None and season is None and show and _key(show.title) != _key(title.name):
+        official = DiscTitle(show.title, title.season, title.disc, title.volume)
+        season = _first(_season_sources(tmdb_key), official, report)
+    found = season or show
+    if report is not None:
+        report.append(f"  => {found.source}: {found.title} -> {found.url}" if found else "  => nothing")
+    if found:
+        log.info("poster for %r: %s (%s)", title.name, found.title, found.source)
+    else:
+        log.info("no poster found for %r", title.name)
+    return found
