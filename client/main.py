@@ -41,6 +41,7 @@ class PresenceClient:
         self.discord_down = False
         self.title_cache = {}
         self.games = GameList()  # Discord's own game list, for icons
+        self.platform_ok = True   # set False once Discord refuses the "platform" field
         self.art_warning: str | None = None  # last SteamGridDB problem, for the GUI
 
         self.title_id: str | None = None
@@ -158,7 +159,16 @@ class PresenceClient:
                 if not self.ipc.connected:
                     self.ipc.connect()
                     log.info("connected to Discord at %s", self.ipc.path)
-                self.ipc.set_activity(self.desired)
+                activity = self.desired
+                if activity and not self.platform_ok:
+                    activity = {k: v for k, v in activity.items() if k != "platform"}
+                accepted = self.ipc.set_activity(activity)
+                if not accepted and activity and "platform" in activity:
+                    # Experimental field: drop it for the rest of the run and resend.
+                    log.warning("Discord refused the PlayStation 5 platform tag; sending without it")
+                    self.platform_ok = False
+                    activity = {k: v for k, v in activity.items() if k != "platform"}
+                    self.ipc.set_activity(activity)
                 self.synced = True
                 self.discord_down = False
                 log.debug("presence %s", "updated" if self.desired else "cleared")
@@ -188,6 +198,9 @@ def build_activity(state: GameState, info: TitleInfo | None) -> dict:
         "type": 0,
         "name": game,
         "details": PLAYING_TEXT,
+        # Tells Discord the activity is on a PS5. Experimental: only Discord's own
+        # PlayStation integration is documented as using it.
+        "platform": "ps5",
         "status_display_type": SHOW_NAME,
         "timestamps": {"start": int(time.time()) - state.elapsed},
         "assets": {"small_image": CONSOLE_IMAGE, "small_text": CONSOLE_NAME},
