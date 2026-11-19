@@ -70,7 +70,7 @@ The other settings are optional:
 | --- | --- |
 | Artwork key | A [SteamGridDB](https://www.steamgriddb.com) API key, for game logos and icons. See [Game artwork](#game-artwork). |
 | Artwork type | Which SteamGridDB picture to show: **Logo**, **Icon** or **Cover**. |
-| Progress bar for movie discs | Shows an estimated progress bar while a Blu-ray plays. See [Movies and TV](#movies-and-tv). |
+| Poster key | Optional [TMDB](https://www.themoviedb.org) API key, for the best Blu-ray posters. See [Movies and TV](#movies-and-tv). |
 | Console logo | Public web address of the PlayStation logo to show. Leave empty for the project's own (see [The PlayStation logo](#the-playstation-logo)). |
 | Show "Browsing the menu" | When ticked, Discord shows *Playing PlayStation 5 / Browsing the menu* while you are on the home screen. Untick it to show nothing there. |
 
@@ -95,7 +95,7 @@ presence5-cli.exe <PS5_IP>
 | `--no-menu` | Show nothing on Discord while the console is on the home screen. |
 | `--sgdb-key KEY` | SteamGridDB API key for game artwork. Can also be set with the `SGDB_API_KEY` environment variable. |
 | `--art {logo,icon,cover}` | Which SteamGridDB picture to show. Default: `logo`. |
-| `--no-progress` | No estimated progress bar for movie discs. |
+| `--tmdb-key KEY` | TMDB API key or read access token, for Blu-ray posters. Can also be set with `TMDB_API_KEY`. |
 | `--logo-url URL` | Public web address of the PlayStation logo to show. |
 | `-v`, `--verbose` | Print debug output. Useful when reporting an issue. |
 
@@ -144,7 +144,7 @@ on Windows and the Linux ones on Linux.
 | In a game | The game's name, *Playing on PlayStation 5* under it, the game's artwork with a small PlayStation logo, and the time played | Playing *game name* |
 | In a PS2 game in PS5SX2 | The PS2 game's name, *Playing on PlayStation 5*, *PS2 · PS5SX2*, the PS2 cover with a small PS5SX2 icon | Playing *game name* |
 | In PS5SX2's menu | **PS5SX2**, *Browsing the PS2 library*, the PS5SX2 icon | Playing PS5SX2 |
-| Watching a Blu-ray | **Watching** the movie's name, its poster, *Blu-ray*, and a progress bar | Watching *movie name* |
+| Watching a Blu-ray | **Watching** the movie or show, its poster, the season and disc for series, *Blu-ray* or *4K Ultra HD*, and the time since the disc started | Watching *title* |
 | In a streaming app (Netflix, YouTube, Crunchyroll…) | **Watching** the app's name and its icon | Watching *app name* |
 | In a system app (Settings, PlayStation Store…) | **PlayStation 5** and what you're doing, e.g. *In Settings* | Playing PlayStation 5 |
 | On the home screen | **PlayStation 5**, *Browsing the menu*, the PlayStation logo, and the time since you left your last game | Playing PlayStation 5 |
@@ -199,19 +199,24 @@ client shows the name of the tile you started (or PS5SX2) with PS5SX2's icon.
 
 When the PS5's disc player (`NPXS40140`) is open, the client asks the payload about the disc:
 
-- **Name.** Most commercial Blu-rays carry their title in `BDMV/META/DL/bdmt_*.xml`. The client
-  tidies it ("THE BACKROOMS [Blu-ray]" becomes "The Backrooms") and shows it as *Watching The
-  Backrooms*. Discs without that file show as *Blu-ray*; DVDs show as *DVD*.
-- **Progress bar.** The movie's length is the longest playlist on the disc. While it plays, the
-  payload looks in the kernel's open-file tables for the disc player's video file and how far
-  into it the player has read, and
-  the client turns that into a position in the movie. So the card says *In the disc menu* during
-  menus and trailers, starts the bar when the movie starts, shows *Paused at 1:04:10* when you
-  pause, and moves the bar when you skip. Within one video file the position is worked out from
-  how much of the file has been read, so it can be a minute or two off. If the console won't say
-  which files are being read, the bar falls back to counting from when the disc player opened.
-  Turn it off with the setting or `--no-progress`.
-- **Poster.** Apple's iTunes catalogue first, then the film's Wikipedia article.
+- **Name.** Most commercial Blu-rays carry their title in `BDMV/META/DL/bdmt_*.xml`; others only
+  have a volume label such as `BREAKING_BAD_S1_D3`. The client cleans either up: it removes format
+  words (*Ultra HD*, *Blu-ray*, *4K*), studio names in front (*Marvel Studios'*), and trademark
+  signs, and splits off the season, disc and volume numbers (*S3 D1*, *Season 1 Disc 2*, *The
+  Complete First Season*, *Vol. 2*).
+- **Poster and official title.** The cleaned name is looked up, and the first confident match is
+  used for both the poster and the title Discord shows, so *MARVEL STUDIOS' DEADPOOL AND WOLVERINE
+  \- Ultra HD™* shows as *Deadpool & Wolverine*. Sources, in order:
+  1. [TMDB](https://www.themoviedb.org), if you set a poster key (free at
+     [themoviedb.org/settings/api](https://www.themoviedb.org/settings/api)). It has the most
+     films and shows, including anime, and gives the right season's poster for a series.
+  2. Cinemeta, Stremio's IMDb-based catalogue. No key needed.
+  3. Apple's iTunes catalogue. No key needed.
+  4. The film's or show's Wikipedia article.
+- **Series.** The season and disc go on the card's last line, e.g. *Season 3 · Disc 1 ·
+  Blu-ray*. Which episode is playing isn't something the console reports, so episode names
+  aren't shown.
+- **4K.** Ultra HD discs are labelled *4K Ultra HD* instead of *Blu-ray*.
 
 If the disc isn't mounted anywhere the payload can see, it reads the files straight off the drive
 (`/dev/cd0`), and failing that uses the disc's volume name ("THE_BACKROOMS" becomes "The
@@ -225,7 +230,7 @@ answer, including where it looked for the disc (`MOUNT`, `ROOT` and `DEVICE` lin
 
 Streaming apps (Netflix, YouTube, Disney+, Prime Video, Crunchyroll, Max, Plex and others) show as
 *Watching* the app, and music apps such as Spotify as *Listening to* it. Which show or song is
-playing isn't available to the payload, so there's no title or progress bar for those.
+playing isn't available to the payload, so there's no title for those.
 
 ## The PlayStation logo
 
@@ -277,7 +282,9 @@ them.
 - [ps2-covers](https://github.com/xlenore/ps2-covers) by xlenore, for PS2 covers.
 - [ps5-homebrew-catalog](https://github.com/darkxex/ps5-homebrew-catalog) by darkxex, for homebrew
   icons.
-- Posters from Apple's [iTunes Search API](https://performance-partners.apple.com/search-api) and Wikipedia.
+- Posters from [TMDB](https://www.themoviedb.org) (this product uses the TMDB API but is not
+  endorsed or certified by TMDB), [Cinemeta](https://v3-cinemeta.strem.io), Apple's
+  [iTunes Search API](https://performance-partners.apple.com/search-api) and Wikipedia.
 - Fallback PlayStation logo from [dashboard-icons](https://github.com/homarr-labs/dashboard-icons)
   (Apache 2.0).
 

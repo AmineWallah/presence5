@@ -44,7 +44,7 @@ class Worker(QThread):
 
     def __init__(self, host: str, discord_path: str | None, interval: int,
                  show_menu: bool, sgdb_key: str | None, art_kind: str, logo_url: str | None,
-                 show_progress: bool):
+                 tmdb_key: str | None):
         super().__init__()
         self.host = host
         self.discord_path = discord_path
@@ -53,13 +53,13 @@ class Worker(QThread):
         self.sgdb_key = sgdb_key
         self.art_kind = art_kind
         self.logo_url = logo_url
-        self.show_progress = show_progress
+        self.tmdb_key = tmdb_key
 
     def run(self) -> None:
         client = PresenceClient(self.host, PAYLOAD_PORT, self.discord_path,
                                 show_menu=self.show_menu, sgdb_key=self.sgdb_key,
                                 art_kind=self.art_kind, logo_url=self.logo_url,
-                                show_progress=self.show_progress)
+                                tmdb_key=self.tmdb_key)
         last_image_url = None
         try:
             while not self.isInterruptionRequested():
@@ -160,11 +160,12 @@ class MainWindow(QWidget):
         self.menu_input = QCheckBox("Show \u201cBrowsing the menu\u201d on the home screen")
         self.menu_input.setChecked(self.settings.value("show_menu", True, bool))
 
-        self.progress_input = QCheckBox("Progress bar for movie discs (estimated)")
-        self.progress_input.setChecked(self.settings.value("show_progress", True, bool))
-        self.progress_input.setToolTip(
-            "Counts from when the disc player opened, using the movie's length on the disc. "
-            "Pausing or skipping isn't seen, so it can drift.")
+        self.tmdb_input = QLineEdit(self.settings.value("tmdb_key", "", str))
+        self.tmdb_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self.tmdb_input.setPlaceholderText("Optional: TMDB API key")
+        self.tmdb_input.setToolTip(
+            "Movie and TV posters for Blu-rays from TMDB, the biggest database. Free key at "
+            "themoviedb.org/settings/api. Without it, other free sources are used.")
 
         self.sgdb_input = QLineEdit(self.settings.value("sgdb_key", "", str))
         self.sgdb_input.setEchoMode(QLineEdit.EchoMode.Password)
@@ -193,9 +194,9 @@ class MainWindow(QWidget):
         form.addRow("Refresh every", self.interval_input)
         form.addRow("Artwork key", self.sgdb_input)
         form.addRow("Artwork type", self.art_input)
+        form.addRow("Poster key", self.tmdb_input)
         form.addRow("Console logo", self.logo_input)
         form.addRow("", self.menu_input)
-        form.addRow("", self.progress_input)
 
         self.error_label = QLabel()
         self.error_label.setStyleSheet(f"color: {RED};")
@@ -345,7 +346,7 @@ class MainWindow(QWidget):
         sgdb_key = self.sgdb_input.text().strip() or None
         art_kind = self.art_input.currentData()
         logo_url = self.logo_input.text().strip() or None
-        show_progress = self.progress_input.isChecked()
+        tmdb_key = self.tmdb_input.text().strip() or None
         if logo_url and not logo_url.startswith(("https://", "http://")):
             self.show_error("The console logo must be a web address (https://…).")
             self.logo_input.setFocus()
@@ -358,7 +359,7 @@ class MainWindow(QWidget):
         self.settings.setValue("sgdb_key", sgdb_key or "")
         self.settings.setValue("art_kind", art_kind)
         self.settings.setValue("logo_url", logo_url or "")
-        self.settings.setValue("show_progress", show_progress)
+        self.settings.setValue("tmdb_key", tmdb_key or "")
 
         self.error_label.hide()
         self.set_inputs_enabled(False)
@@ -367,7 +368,7 @@ class MainWindow(QWidget):
         self.set_status(self.discord_status, GREY, "Discord: connecting…")
 
         self.worker = Worker(host, discord_path, interval, show_menu, sgdb_key, art_kind, logo_url,
-                             show_progress)
+                             tmdb_key)
         self.worker.updated.connect(self.on_updated)
         self.worker.cover_loaded.connect(self.on_cover_loaded)
         self.worker.finished.connect(self.on_worker_finished)
@@ -470,11 +471,6 @@ class MainWindow(QWidget):
     def refresh_elapsed(self) -> None:
         if self.started_at is not None:
             self.elapsed.setText(format_elapsed(int(time.time()) - self.started_at))
-        elif self.worker is not None and self.title_known():
-            self.elapsed.setText("Paused")
-
-    def title_known(self) -> bool:
-        return bool(self.game_name.text()) and self.game_id.isVisible()
 
     # --- Small helpers ---------------------------------------------------
 
@@ -507,7 +503,7 @@ class MainWindow(QWidget):
     def set_inputs_enabled(self, enabled: bool) -> None:
         for widget in (self.ip_input, self.discord_input, self.interval_input,
                        self.menu_input, self.sgdb_input, self.art_input, self.logo_input,
-                       self.progress_input):
+                       self.tmdb_input):
             widget.setEnabled(enabled)
 
     @staticmethod

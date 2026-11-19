@@ -1,7 +1,7 @@
-// Movie discs: what is in the drive, its title and the main feature's length.
+// Movie discs: what is in the drive and its title.
 //
-// A Blu-ray's title is in BDMV/META/DL/bdmt_*.xml (<di:name>), and the main
-// feature is normally its longest BDMV/PLAYLIST/*.mpls. The files are read
+// A Blu-ray's title is in BDMV/META/DL/bdmt_*.xml (<di:name>), and
+// BDMV/index.bdmv says whether it is a 4K Ultra HD disc. The files are read
 // from wherever the disc is mounted; when it isn't mounted where this process
 // can see it, they are read straight off the drive (/dev/cd0), with a small
 // UDF reader (Blu-rays are UDF 2.50, with a metadata partition).
@@ -19,10 +19,6 @@
 #include <sys/stat.h>
 #include <sys/param.h>
 #include <sys/mount.h>
-#ifndef HOST_TEST
-#include <sys/sysctl.h>
-#include <sys/user.h>
-#endif
 
 #include "disc.h"
 
@@ -37,7 +33,6 @@
 #define SECTOR 2048
 #define MAX_FILE (256 * 1024)
 #define MAX_DIR (2 * 1024 * 1024)
-#define MAX_FEATURE (5 * 3600)  // longer playlists are decoys on some discs
 
 const char* disc_device = "/dev/cd0";
 
@@ -49,10 +44,6 @@ static uint32_t le32(const uint8_t* p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 static uint64_t le64(const uint8_t* p) { return (uint64_t)le32(p) | ((uint64_t)le32(p + 4) << 32); }
-static uint32_t be32(const uint8_t* p) {
-    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
-}
-static uint16_t be16(const uint8_t* p) { return (uint16_t)((p[0] << 8) | p[1]); }
 
 static void append(char* out, size_t size, const char* fmt, const char* a, long b) {
     size_t len = strlen(out);
@@ -82,51 +73,6 @@ static bool xml_name(const char* xml, char* out, size_t out_size) {
     }
     out[len] = '\0';
     return true;
-}
-
-#define MAX_ITEMS 200
-
-typedef struct {
-    char clip[6];      // "00800" for BDMV/STREAM/00800.m2ts
-    uint32_t in, out;  // 45 kHz
-} play_item;
-
-// Length of one .mpls playlist in seconds: the sum of its play items. With
-// items, also lists them (up to max).
-static long mpls_parse(const uint8_t* buf, size_t n, play_item* items_out, int max, int* count) {
-    if (count) {
-        *count = 0;
-    }
-    if (n < 20 || memcmp(buf, "MPLS", 4) != 0) {
-        return 0;
-    }
-    uint32_t pl = be32(buf + 8);  // PlayList() start
-    if ((size_t)pl + 10 > n) {
-        return 0;
-    }
-    uint16_t items = be16(buf + pl + 6);
-    size_t pos = pl + 10;
-    uint64_t ticks = 0;  // 45 kHz
-    for (uint16_t i = 0; i < items; i++) {
-        if (pos + 22 > n) {
-            break;
-        }
-        uint16_t len = be16(buf + pos);
-        uint32_t in = be32(buf + pos + 14);
-        uint32_t out = be32(buf + pos + 18);
-        if (out > in) {
-            ticks += out - in;
-        }
-        if (items_out && count && *count < max) {
-            play_item* it = &items_out[(*count)++];
-            memcpy(it->clip, buf + pos + 2, 5);
-            it->clip[5] = '\0';
-            it->in = in;
-            it->out = out;
-        }
-        pos += 2 + (size_t)len;
-    }
-    return (long)(ticks / 45000);
 }
 
 static bool ends_with(const char* s, const char* suffix) {
@@ -546,10 +492,6 @@ typedef struct {
     char* name;
     size_t name_size;
     bool found;
-    long best;
-    char best_name[64];
-    play_item items[MAX_ITEMS];
-    int nitems;
 } scan_ctx;
 
 static void try_bdmt(disc_t* d, const char* path, void* ctx) {
@@ -564,22 +506,8 @@ static void try_bdmt(disc_t* d, const char* path, void* ctx) {
     }
 }
 
-static void try_mpls(disc_t* d, const char* path, void* ctx) {
-    scan_ctx* s = ctx;
-    long n = read_file(d, path, s->buf, MAX_FILE);
-    long secs = n > 0 ? mpls_parse(s->buf, (size_t)n, NULL, 0, NULL) : 0;
-    if (secs > s->best && secs <= MAX_FEATURE) {
-        s->best = secs;
-        mpls_parse(s->buf, (size_t)n, s->items, MAX_ITEMS, &s->nitems);
-        const char* slash = strrchr(path, '/');
-        snprintf(s->best_name, sizeof(s->best_name), "%s", slash ? slash + 1 : path);
-    }
-}
-
 static void describe_bd(disc_t* d, char* out, size_t out_size) {
-    static scan_ctx s;
-    memset(&s, 0, sizeof(s));
-    s.buf = malloc(MAX_FILE);
+    scan_ctx s = {malloc(MAX_FILE), NULL, 0, false};
     if (s.buf == NULL) {
         append(out, out_size, "TYPE BD%s\n", "", 0);
         return;
@@ -591,22 +519,17 @@ static void describe_bd(disc_t* d, char* out, size_t out_size) {
     if (!s.found) {
         each_file(d, "BDMV/META/DL", "bdmt_", ".xml", try_bdmt, &s);
     }
-    each_file(d, "BDMV/PLAYLIST", "", ".mpls", try_mpls, &s);
+    // index.bdmv starts "INDX0300" on 4K Ultra HD discs, "INDX0200"/"INDX0100" otherwise.
+    long n = read_file(d, "BDMV/index.bdmv", s.buf, 8);
+    bool uhd = n == 8 && memcmp(s.buf, "INDX0300", 8) == 0;
     free(s.buf);
 
     append(out, out_size, "TYPE BD%s\n", "", 0);
+    if (uhd) {
+        append(out, out_size, "FORMAT UHD%s\n", "", 0);
+    }
     if (s.found) {
         append(out, out_size, "NAME %s\n", name, 0);
-    }
-    if (s.best > 0) {
-        append(out, out_size, "DURATION%s %ld\n", "", s.best);
-        append(out, out_size, "PLAYLIST %s\n", s.best_name, 0);
-        // The main feature's clips, for working out where playback is.
-        for (int i = 0; i < s.nitems; i++) {
-            char line[64];
-            snprintf(line, sizeof(line), "%s %u %u", s.items[i].clip, s.items[i].in, s.items[i].out);
-            append(out, out_size, "ITEM %s\n", line, 0);
-        }
     }
 }
 
@@ -737,400 +660,3 @@ void disc_info(char* out, size_t out_size, bool debug) {
     }
     close(fd);
 }
-
-// ---------------------------------------------------------------------------
-// Where playback is: which stream file the player is reading, and how far in.
-//
-// The kernel lists each process's open files with their read offsets
-// (kern.proc.filedesc). The Blu-ray player reads BDMV/STREAM/<clip>.m2ts, so
-// its offset in that file says roughly how far into the clip it is.
-
-typedef struct {
-    char clip[6];
-    uint64_t size;
-} stream_file;
-
-static int stream_sizes(stream_file* out, int max) {
-    const char* roots[] = {"/mnt/disc", "/mnt/sandbox/NPXS40140_000/disc"};
-    for (size_t r = 0; r < sizeof(roots) / sizeof(roots[0]); r++) {
-        char dir[256];
-        snprintf(dir, sizeof(dir), "%s/BDMV/STREAM", roots[r]);
-        DIR* dh = opendir(dir);
-        if (dh == NULL) {
-            continue;
-        }
-        int n = 0;
-        struct dirent* e;
-        while (n < max && (e = readdir(dh)) != NULL) {
-            if (!ends_with(e->d_name, ".m2ts") || strlen(e->d_name) < 10) {
-                continue;
-            }
-            char path[512];
-            struct stat st;
-            snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
-            if (stat(path, &st) == 0 && st.st_size > 0) {
-                memcpy(out[n].clip, e->d_name, 5);
-                out[n].clip[5] = '\0';
-                out[n].size = (uint64_t)st.st_size;
-                n++;
-            }
-        }
-        closedir(dh);
-        return n;
-    }
-    return 0;
-}
-
-#ifndef HOST_TEST
-static void* sysctl_alloc(int* mib, u_int len_mib, size_t* len) {
-    *len = 0;
-    if (sysctl(mib, len_mib, NULL, len, NULL, 0) != 0 || *len == 0) {
-        return NULL;
-    }
-    *len += *len / 4 + 4096;
-    void* buf = malloc(*len);
-    if (buf && sysctl(mib, len_mib, buf, len, NULL, 0) != 0) {
-        free(buf);
-        return NULL;
-    }
-    return buf;
-}
-
-// The console has no sysctl for another process's open files, so they are read
-// from the kernel's own tables: proc -> filedesc -> file table -> struct file.
-// The layout of struct file is not assumed: it is worked out from a file this
-// process opens itself (seek to a known offset, then look for that number).
-
-#define FILE_WORDS 32
-#define FDE_SIZE 0x30  // struct filedescent
-#define MAX_FDS 4096
-
-static bool is_kptr(uint64_t p) {
-    return (p >> 48) == 0xffff && (p & 7) == 0;
-}
-
-static struct {
-    bool tried, ok;
-    bool fast;        // the file table can be read in one go
-    int w_offset;     // word index of f_offset
-    int w_nextoff;    // word index of f_nextoff, or -1
-    int w_vnode;
-    char why[160];
-} lay;
-
-static uint64_t proc_table(pid_t pid, int* nfiles) {
-    intptr_t fdp = kernel_get_proc_filedesc(pid);
-    if (!is_kptr((uint64_t)fdp)) {
-        return 0;
-    }
-    uint64_t tbl = kernel_getlong(fdp);
-    if (!is_kptr(tbl)) {
-        return 0;
-    }
-    int n = (int)kernel_getint((intptr_t)tbl);
-    if (n <= 0 || n > MAX_FDS) {
-        return 0;
-    }
-    *nfiles = n;
-    return tbl;
-}
-
-static bool read_file_words(uint64_t file, uint64_t w[FILE_WORDS]) {
-    return is_kptr(file) && kernel_copyout((intptr_t)file, w, 8 * FILE_WORDS) == 0;
-}
-
-static const char* stream_root(void) {
-    static const char* roots[] = {"/mnt/disc", "/mnt/sandbox/NPXS40140_000/disc"};
-    for (size_t r = 0; r < 2; r++) {
-        if (has(roots[r], "BDMV/STREAM")) {
-            return roots[r];
-        }
-    }
-    return NULL;
-}
-
-static char cal_words[4096];  // the raw struct file words, for the diagnostic
-
-static void note_words(const char* label, const uint64_t* w) {
-    size_t at = strlen(cal_words);
-    at += (size_t)snprintf(cal_words + at, sizeof(cal_words) - at, "WORDS %s", label);
-    for (int i = 0; i < FILE_WORDS && at + 20 < sizeof(cal_words); i++) {
-        at += (size_t)snprintf(cal_words + at, sizeof(cal_words) - at, " %llx", (unsigned long long)w[i]);
-    }
-    if (at + 2 < sizeof(cal_words)) {
-        strcpy(cal_words + at, "\n");
-    }
-}
-
-static void calibrate(const stream_file* streams, int nstreams) {
-    if (lay.tried && lay.ok) {
-        return;
-    }
-    memset(&lay, 0, sizeof(lay));
-    cal_words[0] = '\0';
-    lay.tried = true;
-    lay.w_nextoff = lay.w_offset = lay.w_vnode = -1;
-    const char* root = stream_root();
-    const stream_file *a = NULL, *b = NULL;
-    for (int i = 0; i < nstreams; i++) {
-        if (streams[i].size > (8u << 20)) {
-            if (a == NULL) {
-                a = &streams[i];
-            } else if (b == NULL) {
-                b = &streams[i];
-            }
-        }
-    }
-    if (root == NULL || a == NULL || b == NULL) {
-        snprintf(lay.why, sizeof(lay.why), "no stream files to test with");
-        return;
-    }
-    char path[512];
-    snprintf(path, sizeof(path), "%s/BDMV/STREAM/%s.m2ts", root, a->clip);
-    int fd1 = open(path, O_RDONLY);
-    int fd2 = open(path, O_RDONLY);
-    snprintf(path, sizeof(path), "%s/BDMV/STREAM/%s.m2ts", root, b->clip);
-    int fd3 = open(path, O_RDONLY);
-    if (fd1 < 0 || fd2 < 0 || fd3 < 0) {
-        snprintf(lay.why, sizeof(lay.why), "open test files errno %d", errno);
-        goto done;
-    }
-    pid_t self = getpid();
-    const uint64_t mark = 0x345000;
-    uint64_t w1[FILE_WORDS], w2[FILE_WORDS], w3[FILE_WORDS], r1[FILE_WORDS], r2[FILE_WORDS];
-    int nfiles = 0;
-    uint64_t tbl = proc_table(self, &nfiles);
-    uint64_t f1 = (uint64_t)kernel_get_proc_file(self, fd1);
-    uint64_t f2 = (uint64_t)kernel_get_proc_file(self, fd2);
-    uint64_t f3 = (uint64_t)kernel_get_proc_file(self, fd3);
-    if (tbl == 0 || nfiles <= fd3 || !is_kptr(f1) || !is_kptr(f2) || !is_kptr(f3)) {
-        snprintf(lay.why, sizeof(lay.why), "own file table not understood (tbl %d nfiles %d)", tbl != 0, nfiles);
-        goto done;
-    }
-    lay.fast = kernel_getlong((intptr_t)(tbl + 8 + (uint64_t)fd1 * FDE_SIZE)) == f1;
-    off_t sought = lseek(fd1, (off_t)mark, SEEK_SET);
-    if (!read_file_words(f1, w1) || !read_file_words(f2, w2) || !read_file_words(f3, w3)) {
-        snprintf(lay.why, sizeof(lay.why), "can't read own struct file");
-        goto done;
-    }
-    note_words("A-sought", w1);
-    note_words("A-again", w2);
-    note_words("B", w3);
-    for (int i = 0; i < FILE_WORDS; i++) {
-        if (lay.w_offset < 0 && w1[i] == mark && w2[i] != mark) {
-            lay.w_offset = i;
-        }
-        // The vnode: the same for two opens of one file, different for another file.
-        if (lay.w_vnode < 0 && is_kptr(w1[i]) && w1[i] == w2[i] && is_kptr(w3[i]) && w3[i] != w1[i]) {
-            lay.w_vnode = i;
-        }
-    }
-    if (lay.w_offset < 0 || lay.w_vnode < 0) {
-        snprintf(lay.why, sizeof(lay.why), "struct file layout not recognised (offset@%d vnode@%d lseek %lld)",
-                 lay.w_offset, lay.w_vnode, (long long)sought);
-        goto done;
-    }
-    static uint8_t buf[SECTOR];
-    ssize_t got = read(fd1, buf, sizeof(buf));
-    if (got == (ssize_t)sizeof(buf) && read_file_words(f1, r1)) {
-        note_words("A-read", r1);
-        lseek(fd1, 0, SEEK_SET);
-        if (read_file_words(f1, r2)) {
-            for (int i = 0; i < FILE_WORDS; i++) {
-                if (i != lay.w_offset && r1[i] == mark + SECTOR && r2[i] == mark + SECTOR) {
-                    lay.w_nextoff = i;
-                    break;
-                }
-            }
-        }
-    }
-    lay.ok = true;
-    snprintf(lay.why, sizeof(lay.why), "ok offset@%d nextoff@%d vnode@%d fast=%d read=%d", lay.w_offset * 8,
-             lay.w_nextoff * 8, lay.w_vnode * 8, lay.fast, (int)got);
-done:
-    if (fd1 >= 0) close(fd1);
-    if (fd2 >= 0) close(fd2);
-    if (fd3 >= 0) close(fd3);
-}
-
-typedef struct {
-    uint64_t vnode;
-    char clip[6];
-    uint64_t size;
-} known_vnode;
-
-// The kernel's vnode for each stream file, as seen through each place the disc is mounted.
-static int known_vnodes(const stream_file* streams, int nstreams, known_vnode* out, int max) {
-    static const char* roots[] = {"/mnt/disc", "/mnt/sandbox/NPXS40140_000/disc"};
-    pid_t self = getpid();
-    int n = 0;
-    for (size_t r = 0; r < 2; r++) {
-        for (int i = 0; i < nstreams && n < max; i++) {
-            char path[512];
-            snprintf(path, sizeof(path), "%s/BDMV/STREAM/%s.m2ts", roots[r], streams[i].clip);
-            int fd = open(path, O_RDONLY);
-            if (fd < 0) {
-                continue;
-            }
-            uint64_t w[FILE_WORDS];
-            if (read_file_words((uint64_t)kernel_get_proc_file(self, fd), w) && is_kptr(w[lay.w_vnode])) {
-                out[n].vnode = w[lay.w_vnode];
-                memcpy(out[n].clip, streams[i].clip, 6);
-                out[n].size = streams[i].size;
-                n++;
-            }
-            close(fd);
-        }
-    }
-    return n;
-}
-
-static bool player_process(const char* name) {
-    return strstr(name, "PlayerCore") || strstr(name, "DiscPlayer") || strstr(name, "bdj") ||
-           strstr(name, "SceAIO") || strstr(name, "MediaCore") || strstr(name, "VideoCore");
-}
-
-// Walks the open files of the disc player's processes. Each file on disk is
-// given to fn with its struct file words.
-typedef void (*file_fn)(pid_t pid, const char* name, int fd, const uint64_t* w, void* ctx);
-
-static int scan_players(file_fn fn, void* ctx, int* nprocs) {
-    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PROC, 0};
-    size_t len;
-    uint8_t* procs = sysctl_alloc(mib, 4, &len);
-    int scanned = 0;
-    *nprocs = 0;
-    static uint8_t table[MAX_FDS * FDE_SIZE];
-    for (size_t p = 0; procs && p + sizeof(int) <= len;) {
-        struct kinfo_proc* kp = (struct kinfo_proc*)(procs + p);
-        if (kp->ki_structsize <= 0) {
-            break;
-        }
-        p += (size_t)kp->ki_structsize;
-        (*nprocs)++;
-        if (kp->ki_pid == getpid() || !player_process(kp->ki_comm)) {
-            continue;
-        }
-        int nfiles = 0;
-        uint64_t tbl = proc_table(kp->ki_pid, &nfiles);
-        if (tbl == 0) {
-            continue;
-        }
-        bool whole = lay.fast &&
-                     kernel_copyout((intptr_t)(tbl + 8), table, (size_t)nfiles * FDE_SIZE) == 0;
-        scanned++;
-        for (int fd = 0; fd < nfiles; fd++) {
-            uint64_t file;
-            if (whole) {
-                memcpy(&file, table + (size_t)fd * FDE_SIZE, 8);
-            } else {
-                file = (uint64_t)kernel_get_proc_file(kp->ki_pid, fd);
-            }
-            uint64_t w[FILE_WORDS];
-            if (file == 0 || !read_file_words(file, w)) {
-                continue;
-            }
-            fn(kp->ki_pid, kp->ki_comm, fd, w, ctx);
-        }
-    }
-    free(procs);
-    return scanned;
-}
-
-typedef struct {
-    char* out;
-    size_t size;
-    known_vnode* known;
-    int nknown;
-    int found;
-    bool dump;
-} pos_ctx;
-
-static void pos_file(pid_t pid, const char* name, int fd, const uint64_t* w, void* vctx) {
-    pos_ctx* c = vctx;
-    uint64_t vnode = w[lay.w_vnode];
-    uint64_t offset = w[lay.w_offset];
-    uint64_t nextoff = lay.w_nextoff >= 0 ? w[lay.w_nextoff] : offset;
-    const known_vnode* k = NULL;
-    for (int i = 0; i < c->nknown; i++) {
-        if (c->known[i].vnode == vnode) {
-            k = &c->known[i];
-            break;
-        }
-    }
-    char line[160];
-    if (c->dump) {
-        if (!is_kptr(vnode)) {
-            return;
-        }
-        snprintf(line, sizeof(line), "%d %.19s fd=%d vnode=%llx off=%llu next=%llu clip=%s", (int)pid,
-                 name, fd, (unsigned long long)vnode, (unsigned long long)offset,
-                 (unsigned long long)nextoff, k ? k->clip : "-");
-        append(c->out, c->size, "FD %s\n", line, 0);
-        return;
-    }
-    if (k == NULL) {
-        return;
-    }
-    uint64_t pos = nextoff > offset && nextoff <= k->size ? nextoff : offset;
-    snprintf(line, sizeof(line), "%s %llu %llu %d", k->clip, (unsigned long long)pos,
-             (unsigned long long)k->size, (int)pid);
-    append(c->out, c->size, "STREAM %s\n", line, 0);
-    c->found++;
-}
-
-static void probe(char* out, size_t out_size, bool debug, bool dump) {
-    out[0] = '\0';
-    static stream_file streams[512];
-    static known_vnode known[1024];
-    int nstreams = stream_sizes(streams, 512);
-
-    pid_t self = getpid();
-    uint64_t authid = kernel_get_ucred_authid(self);
-    uint8_t caps[16], all[16];
-    memset(all, 0xff, sizeof(all));
-    kernel_get_ucred_caps(self, caps);
-    kernel_set_ucred_authid(self, 0x4800000000010003ull);
-    kernel_set_ucred_caps(self, all);
-
-    calibrate(streams, nstreams);
-    int nprocs = 0, scanned = 0;
-    pos_ctx c = {out, out_size, known, 0, 0, dump};
-    if (lay.ok) {
-        c.nknown = known_vnodes(streams, nstreams, known, 1024);
-        scanned = scan_players(pos_file, &c, &nprocs);
-    }
-
-    kernel_set_ucred_authid(self, authid);
-    kernel_set_ucred_caps(self, caps);
-
-    if (debug || dump) {
-        char line[400];
-        snprintf(line, sizeof(line), "procs %d readable %d streams-on-disc %d known-vnodes %d found %d layout: %s",
-                 nprocs, scanned, nstreams, c.nknown, c.found, lay.why);
-        append(out, out_size, "PROBE %s\n", line, 0);
-        if (dump) {
-            append(out, out_size, "%s", cal_words, 0);
-        }
-    }
-}
-
-void disc_position(char* out, size_t out_size, bool debug) {
-    probe(out, out_size, debug, false);
-}
-
-void disc_dump(char* out, size_t out_size) {
-    probe(out, out_size, true, true);
-    append(out, out_size, "END%s\n", "", 0);
-}
-#else
-void disc_position(char* out, size_t out_size, bool debug) {
-    (void)debug;
-    snprintf(out, out_size, "STREAM %s", getenv("FAKE_STREAM") ? getenv("FAKE_STREAM") : "");
-    (void)stream_sizes;
-}
-
-void disc_dump(char* out, size_t out_size) {
-    snprintf(out, out_size, "END\n");
-}
-#endif

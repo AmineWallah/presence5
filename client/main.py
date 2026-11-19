@@ -1,12 +1,9 @@
-from ps5 import (fetch_state, GameState, ConsoleUnreachable, fetch_param, fetch_disc, DiscInfo,
-                 fetch_position)
-from playback import Playback
+from ps5 import fetch_state, GameState, ConsoleUnreachable, fetch_param, fetch_disc, DiscInfo
 from titles import TitleInfo, title_from_param, lookup_ps4_title, store_image_for
 from discord_games import GameList
 from artwork import find_artwork, ArtworkError, KINDS as ART_KINDS
 from homebrew import homebrew_icon
-from media import (DISC_PLAYER, system_app, app_kind, clean_disc_name, clean_label,
-                   tidy_case, find_poster)
+from media import DISC_PLAYER, system_app, app_kind, parse_disc_title, find_poster
 import ps5sx2
 from ps5sx2 import EmulatorAPI, is_ps5sx2
 from discord_ipc import DiscordIPC, DiscordUnavailable, APP_ID, default_discord_path
@@ -80,7 +77,7 @@ def pick_console_image(custom: str | None = None) -> str:
 class PresenceClient:
     def __init__(self, host: str, port: int, discord_path: str | None = None,
                  show_menu: bool = True, sgdb_key: str | None = None, art_kind: str = "logo",
-                 logo_url: str | None = None, show_progress: bool = True):
+                 logo_url: str | None = None, tmdb_key: str | None = None):
         self.host = host
         self.port = port
         self.show_menu = show_menu
@@ -96,13 +93,9 @@ class PresenceClient:
         self.platform_ok = True   # set False once Discord refuses the "platform" field
         self.art_warning: str | None = None  # last SteamGridDB problem, for the GUI
         self.console_image = pick_console_image(logo_url or None)
-        self.show_progress = show_progress  # estimated progress bar for movie discs
+        self.tmdb_key = tmdb_key or None  # TMDB, for movie and TV posters
         self.disc_retries = 0
-        self.disc: dict | None = None        # what's on the disc in the player
-        self.playback: Playback | None = None
-        self.shown_mode: str | None = None   # the playback state Discord was last told
-        self.shown_start: int | None = None
-        self.posters: dict[str, tuple[str, str] | None] = {}
+        self.posters: dict[str, object] = {}
         self.menu_text = MENU_TEXT
         self.emu = EmulatorAPI(host)  # PS5SX2's settings page, for the PS2 game playing
 
@@ -231,14 +224,6 @@ class PresenceClient:
                 self._show_disc(state)
                 self.synced = False
 
-            elif self.playback and state is not None and state.title_id == DISC_PLAYER:
-                self._follow_playback(state)
-
-            # A movie that ran past its estimated end: drop the bar, keep the timer.
-            if self.desired and self.desired.get("timestamps", {}).get("end", 1 << 62) <= time.time():
-                self.desired = dict(self.desired, timestamps={"start": self.desired["timestamps"]["start"]})
-                self.synced = False
-
         except ConsoleUnreachable:
             if self.previous_id != "unreachable":
                 log.warning("console unreachable at %s:%s, clearing presence", self.host, self.port)
@@ -297,7 +282,7 @@ class PresenceClient:
         else:
             since = int(time.time()) - state.elapsed
             self.title = TitleInfo(name=text, image_url=None)
-            self.desired = build_watch_activity(text, None, since, None, self.console_image)
+            self.desired = build_watch_activity(text, None, since, self.console_image)
             self.started_at = since
 
     def _show_disc(self, state: GameState) -> None:
@@ -318,73 +303,27 @@ class PresenceClient:
             self.disc_retries = 0
         disc = disc or DiscInfo("NONE")
 
-        label = {"BD": "Blu-ray", "DVD": "DVD"}.get(disc.kind)
-        name, poster = None, None
+        if disc.kind == "BD":
+            fmt = "4K Ultra HD" if disc.uhd else "Blu-ray"
+        else:
+            fmt = {"DVD": "DVD"}.get(disc.kind)
+        title, poster, shown = None, None, None
         if disc.name or disc.label:
-            name = tidy_case(clean_disc_name(disc.name) if disc.name else clean_label(disc.label))
-            if name not in self.posters:
-                self.posters[name] = find_poster(name)
-            if self.posters[name]:
-                poster = self.posters[name][1]
+            title = parse_disc_title(disc.name or disc.label, from_label=not disc.name)
+            if title.name not in self.posters:
+                self.posters[title.name] = find_poster(title, self.tmdb_key)
+            found = self.posters[title.name]
+            shown = found.title if found else title.name
+            poster = found.url if found else None
         since = int(time.time()) - state.elapsed
-        log.info("disc: %s %s (%s)", label or "unreadable", name or "(no title on the disc)",
-                 f"{disc.duration // 60} min" if disc.duration else "length unknown")
-        shown = name or label or "Blu-ray Disc Player"
-        self.disc = {"name": shown, "poster": poster, "label": label,
-                     "duration": disc.duration, "since": since}
-        self.playback = Playback(disc.items) if disc.items else None
-        self.shown_mode = self.shown_start = None
+        shown = shown or fmt or "Blu-ray Disc Player"
+        line = " · ".join(p for p in (title.detail() if title else "", fmt or "") if p) or None
+        log.info("disc: %s (%s)", shown, line or "unreadable")
+        self.desired = build_watch_activity(shown, poster, since, self.console_image, line)
         self.title = TitleInfo(name=shown, image_url=poster)
         self.title_id = state.title_id
+        self.started_at = since
         self.in_menu = False
-        if self.playback:
-            self._follow_playback(state)
-        else:
-            self._disc_activity("unknown", None, state)
-
-    def _follow_playback(self, state: GameState) -> None:
-        """Ask where the movie is, and update Discord when that changes."""
-        try:
-            reads = fetch_position(self.host, self.port)
-        except ConsoleUnreachable:
-            reads = None
-        status = self.playback.update(reads)
-        now = time.time()
-        if status.mode != self.shown_mode:
-            log.info("disc playback: %s%s", status.mode,
-                     f" at {fmt_time(status.position)}" if status.position is not None else "")
-        elif status.mode == "playing" and self.shown_start is not None:
-            # Still playing: only resend after a skip, or when the guess drifts.
-            if abs((now - self.shown_start) - status.position) < 20:
-                return
-            log.info("disc playback: jumped to %s", fmt_time(status.position))
-        else:
-            return
-        self._disc_activity(status.mode, status.position, state)
-        self.synced = False
-
-    def _disc_activity(self, mode: str, position: float | None, state: GameState) -> None:
-        d = self.disc
-        now = int(time.time())
-        duration = d["duration"]
-        start, end, line = d["since"], None, d["label"]
-        if mode == "playing" and position is not None:
-            start = now - int(position)
-            if self.show_progress and duration and position < duration:
-                end = start + duration
-        elif mode == "paused" and position is not None:
-            start = None
-            line = f"Paused at {fmt_time(position)}"
-        elif mode == "menu":
-            line = "In the disc menu"
-        elif self.show_progress and duration and state.elapsed < duration:
-            # Nothing better known: count from when the player opened.
-            end = start + duration
-        self.desired = build_watch_activity(d["name"], d["poster"], start, end,
-                                            self.console_image, line)
-        self.shown_mode = mode
-        self.shown_start = start if mode == "playing" else None
-        self.started_at = start
 
     def _show_emulator(self, state: GameState, emu: "ps5sx2.EmuState") -> None:
         # The clock restarts when the PS2 game changes inside PS5SX2; when PS5SX2
@@ -407,8 +346,6 @@ class PresenceClient:
         self.in_menu = False
 
     def _clear_game(self) -> None:
-        self.disc = None
-        self.playback = None
         self.title_id = None
         self.title = None
         self.started_at = None
@@ -462,18 +399,10 @@ def build_menu_activity(since: int, console_image: str = CONSOLE_IMAGE,
     return activity
 
 
-def fmt_time(seconds: float | None) -> str:
-    seconds = int(seconds or 0)
-    return f"{seconds // 3600}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"
-
-
-def build_watch_activity(name: str, poster: str | None, since: int | None, end: int | None,
+def build_watch_activity(name: str, poster: str | None, since: int,
                          console_image: str = CONSOLE_IMAGE, label: str | None = None) -> dict:
-    """Watching something: "Watching <name>". With an end time, Discord draws a
-    progress bar."""
-    timestamps = {"start": since} if since else {}
-    if since and end:
-        timestamps["end"] = end
+    """Watching something: "Watching <name>"."""
+    timestamps = {"start": since}
     activity = {
         "type": WATCHING,
         "name": name,
@@ -482,8 +411,6 @@ def build_watch_activity(name: str, poster: str | None, since: int | None, end: 
         "timestamps": timestamps,
         "assets": {"small_image": console_image, "small_text": CONSOLE_NAME},
     }
-    if not timestamps:
-        del activity["timestamps"]
     if label:
         activity["state"] = label
     if poster:
@@ -537,26 +464,6 @@ def build_emulator_menu_activity(since: int, console_image: str = CONSOLE_IMAGE)
     return activity
 
 
-def disc_dump(host: str) -> None:
-    """Two snapshots of the console's open files, ten seconds apart, to a text file."""
-    from ps5 import fetch_raw
-    name = time.strftime("presence5-disc-dump-%H%M%S.txt")
-    parts = []
-    try:
-        for command in ("DISCDEBUG", "POSDEBUG", "DUMP"):
-            print(f"asking the console: {command} ...")
-            parts.append(f"=== {command} ===\n{fetch_raw(host, command, PAYLOAD_PORT)}")
-        print("waiting 10 seconds for a second snapshot ...")
-        time.sleep(10)
-        for command in ("POSDEBUG", "DUMP"):
-            parts.append(f"=== {command} (10 s later) ===\n{fetch_raw(host, command, PAYLOAD_PORT)}")
-    except ConsoleUnreachable:
-        print("The console didn't answer. Is the payload running?")
-    with open(name, "w", encoding="utf-8") as f:
-        f.write("\n".join(parts))
-    print(f"Saved {os.path.abspath(name)}")
-
-
 def valid_ipv4(ip_str: str) -> str:
     """For argparse validation"""
     try:
@@ -597,14 +504,12 @@ def main():
                         help="SteamGridDB API key, for game artwork (or set SGDB_API_KEY)")
     parser.add_argument('--art', choices=ART_KINDS, default="logo",
                         help="Which SteamGridDB picture to show (default: %(default)s)")
-    parser.add_argument('--no-progress', action='store_true',
-                        help="No estimated progress bar for movie discs")
+    parser.add_argument('--tmdb-key', default=os.environ.get("TMDB_API_KEY"), metavar='KEY',
+                        help="TMDB API key or read access token, for movie and TV posters "
+                             "(or set TMDB_API_KEY)")
     parser.add_argument('--logo-url', default=None, metavar='URL',
                         help="Public address of the PlayStation logo to show (default: the "
                              "project's assets/ps-logo.png)")
-    parser.add_argument('--disc-dump', action='store_true',
-                        help="Write a report on how the console is reading the disc to "
-                             "presence5-disc-dump.txt, then exit (for bug reports)")
     parser.add_argument('--verbose', '-v', action='store_true', help="Enable verbose logging")
 
     args = parser.parse_args()
@@ -615,13 +520,9 @@ def main():
         datefmt="%H:%M:%S",
     )
 
-    if args.disc_dump:
-        disc_dump(args.ps5_ip)
-        return
-
     client = PresenceClient(args.ps5_ip, PAYLOAD_PORT, args.discord,
                             show_menu=not args.no_menu, sgdb_key=args.sgdb_key, art_kind=args.art,
-                            logo_url=args.logo_url, show_progress=not args.no_progress)
+                            logo_url=args.logo_url, tmdb_key=args.tmdb_key)
     try:
         while True:
             client.step()

@@ -10,6 +10,7 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 
 log = logging.getLogger(__name__)
 
@@ -71,88 +72,252 @@ def app_kind(name: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Disc titles and posters
+# Disc titles
+#
+# A Blu-ray names itself in its metadata file, or failing that in its volume
+# label, and both are written for shelves rather than people:
+#   "MARVEL STUDIOS' DEADPOOL AND WOLVERINE - Ultra HD™"
+#   "Re:ZERO Starting Life in Another World S3 D1"
+#   "TORADORA_D2"
+# parse_disc_title() splits off the season, disc and volume numbers and the
+# format words, leaving a name to look up. The poster lookup then gives the
+# official title, which is what Discord shows.
 
-_DISC_NOISE = re.compile(
-    r"\s*([\[(]?\b(blu[- ]?ray|bd|uhd|4k( ultra hd)?|dvd|disc \d+|disk \d+|"
-    r"feature film|digital copy)\b[\])]?)\s*",
+@dataclass
+class DiscTitle:
+    name: str                  # cleaned name, for display when nothing better is found
+    season: int | None = None
+    disc: int | None = None
+    volume: int | None = None
+
+    @property
+    def is_series(self) -> bool:
+        return self.season is not None or self.disc is not None or self.volume is not None
+
+    def detail(self) -> str:
+        """'Season 3 · Disc 1'."""
+        parts = []
+        if self.season is not None:
+            parts.append(f"Season {self.season}")
+        if self.volume is not None:
+            parts.append(f"Vol. {self.volume}")
+        if self.disc is not None:
+            parts.append(f"Disc {self.disc}")
+        return " · ".join(parts)
+
+
+_WORD_NUMBERS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+                 "seven": 7, "eight": 8, "nine": 9, "ten": 10}
+_NUM = r"(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)"
+
+_SEASON = re.compile(rf"\b(?:season|series|saison|staffel|s)\s*0*{_NUM}\b", re.I)
+_DISC = re.compile(rf"\b(?:disc|disk|dvd|d)\s*0*{_NUM}\b", re.I)
+_VOLUME = re.compile(rf"\b(?:volume|vol\.?)\s*0*{_NUM}\b", re.I)
+_ORDINALS = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6,
+             "seventh": 7, "eighth": 8, "ninth": 9, "tenth": 10, "final": None}
+# "The Complete First Season", "Season One - Complete"
+_ORDINAL_SEASON = re.compile(r"\b(?:the\s+)?(?:complete\s+)?(first|second|third|fourth|fifth|sixth|seventh|"
+                             r"eighth|ninth|tenth)\s+(?:season|series)\b(?:\s*[-:]?\s*complete)?", re.I)
+_OF_TOTAL = re.compile(r"\s*(?:of|/)\s*\d{1,2}\b", re.I)  # "Disc 1 of 3"
+
+_FORMAT_NOISE = re.compile(
+    r"[\[(]?\b(?:4k\s*)?(?:ultra\s*hd|uhd)(?:\s*blu[- ]?ray)?\b[\])]?|"
+    r"[\[(]?\bblu[- ]?ray(?:\s*disc)?\b[\])]?|"
+    r"[\[(]?\b(?:bd|bd25|bd50|bd66|bd100|dvd|hdr10\+?|dolby vision|digital copy|"
+    r"feature film|bonus disc|special features|steelbook)\b[\])]?",
     re.I)
+# Studio names put in front of the title on the box.
+_STUDIO_PREFIX = re.compile(
+    r"^(?:marvel studios'?|marvel's|disney\s*[•·-]?\s*pixar'?s?|pixar'?s|dreamworks'?|"
+    r"walt disney'?s|disney'?s|lucasfilm'?s?|a24'?s?|universal pictures'?|warner bros\.?'?)\s+",
+    re.I)
+_LABEL_TAIL = re.compile(r"(\s+(US|USA|UK|EU|EUR|NA|DE|FR|JP|WS|FS|R\d))+$", re.I)
 
 
-_LABEL_TAIL = re.compile(r"(\s+(BD|BD25|BD50|BD66|BD100|UHD|US|USA|UK|EU|EUR|NA|DE|FR|"
-                         r"DISC\s*\d|DISK\s*\d|D\d|WS|FS|R\d))+$", re.I)
+def _number(text: str) -> int:
+    text = text.lower()
+    return _WORD_NUMBERS.get(text) or int(text)
 
 
-def clean_label(label: str) -> str:
-    """A volume name: 'THE_BACKROOMS_BD' -> 'THE BACKROOMS'."""
-    name = re.sub(r"[_.]+", " ", label).strip()
-    return _LABEL_TAIL.sub("", name).strip() or name
+def _unescape(name: str) -> str:
+    return (name.replace("&amp;", "&").replace("&apos;", "'").replace("&quot;", '"')
+                .replace("&lt;", "<").replace("&gt;", ">").replace("&#39;", "'"))
 
 
-def clean_disc_name(name: str) -> str:
-    """'THE BACKROOMS &amp; [Blu-ray]' -> 'THE BACKROOMS &'."""
-    name = (name.replace("&amp;", "&").replace("&apos;", "'").replace("&quot;", '"')
-                .replace("&lt;", "<").replace("&gt;", ">"))
-    name = _DISC_NOISE.sub(" ", name)
-    name = re.sub(r"[\s:–-]+$", "", name)
-    return re.sub(r"\s+", " ", name).strip() or name.strip()
+def parse_disc_title(raw: str, from_label: bool = False) -> DiscTitle:
+    name = _unescape(raw)
+    name = re.sub(r"[™®©]", "", name)
+    if from_label:
+        name = re.sub(r"[_.]+", " ", name)
+
+    found = {}
+    m = _ORDINAL_SEASON.search(name)
+    if m:
+        found["season"] = _ORDINALS[m.group(1).lower()]
+        name = name[:m.start()] + " " + name[m.end():]
+    for key, pattern in (("disc", _DISC), ("season", _SEASON), ("volume", _VOLUME)):
+        match = None
+        for m in pattern.finditer(name):
+            match = m  # the last one: "S3 D1" has its numbers at the end
+        if match:
+            # A lone "S"/"D" only counts next to the end or another marker,
+            # so "D Gray-man" or "S Club" stay intact.
+            if key in found:
+                continue
+            short = re.match(r"(?i)[sd]\s*\d", match.group(0)) is not None
+            if short and match.end() < len(name.rstrip()) - 4 and key != "season":
+                continue
+            found[key] = _number(match.group(1))
+            name = name[:match.start()] + " " + _OF_TOTAL.sub("", name[match.end():], count=1)
+
+    name = _FORMAT_NOISE.sub(" ", name)
+    if from_label:
+        name = _LABEL_TAIL.sub("", name)
+    name = _STUDIO_PREFIX.sub("", name.strip())
+    name = re.sub(r"\(\s*\)|\[\s*\]", " ", name)
+    name = re.sub(r"[\s:–—,-]+$", "", name)     # separators left at the end
+    name = re.sub(r"^[\s:–—,-]+", "", name)
+    name = re.sub(r"\s+", " ", name).strip() or _unescape(raw).strip()
+    return DiscTitle(tidy_case(name), found.get("season"), found.get("disc"), found.get("volume"))
 
 
 def tidy_case(name: str) -> str:
     """Disc names are often all capitals: 'THE BACKROOMS' -> 'The Backrooms'."""
-    if name.isupper():
-        small = {"a", "an", "and", "of", "the", "in", "on", "at", "to", "for", "or"}
+    letters = [c for c in name if c.isalpha()]
+    if letters and all(c.isupper() for c in letters):
+        small = {"a", "an", "and", "of", "the", "in", "on", "at", "to", "for", "or", "vs"}
         words = name.lower().split()
-        return " ".join(w if i and w in small else w[:1].upper() + w[1:]
+        roman = re.compile(r"^(i{1,3}|iv|v|vi{1,3}|ix|x)[:.,!?]*$")
+        return " ".join(w.upper() if roman.match(w) else
+                        w if i and w in small else w[:1].upper() + w[1:]
                         for i, w in enumerate(words))
     return name
+
+
+# ---------------------------------------------------------------------------
+# Posters
+#
+# Tried in order, the first confident match wins:
+#   1. TMDB, if a key is set: the biggest film and TV database, season posters too.
+#   2. Cinemeta (Stremio's IMDb-based catalogue): no key, films and series.
+#   3. Apple's iTunes catalogue: no key.
+#   4. Wikipedia: the article's lead image, for anything the others lack.
+
+@dataclass
+class Poster:
+    title: str   # the official title
+    url: str
+    source: str
+
+
+def _key(name: str) -> str:
+    """For comparing titles: 'Deadpool & Wolverine' == 'DEADPOOL AND WOLVERINE'."""
+    name = _unescape(name).casefold().replace("&", " and ")
+    name = re.sub(r"[™®©'’`]", "", name)
+    name = re.sub(r"[^\w]+", " ", name)
+    name = re.sub(r"^(the|a|an) ", "", name.strip())
+    return re.sub(r"\s+", " ", name).strip()
+
+
+def same_title(found: str, wanted: str) -> bool:
+    a, b = _key(found), _key(wanted)
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    # "Re:ZERO -Starting Life in Another World-" vs "Re:ZERO", or a subtitle on one side.
+    short, long_ = sorted((a, b), key=len)
+    return long_.startswith(short + " ") and len(short) >= max(4, len(long_) * 0.4)
+
+
+_UA = {"User-Agent": "presence5 (Discord Rich Presence for PS5)"}
+
+
+def _get_json(url: str, headers: dict | None = None):
+    req = urllib.request.Request(url, headers={**_UA, **(headers or {})})
+    try:
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            return json.load(resp)
+    except urllib.error.HTTPError as e:
+        log.debug("%s: HTTP %s", url.split("?")[0], e.code)
+        if e.code in (401, 403):
+            raise PosterKeyError() from None
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        log.debug("%s: %s", url.split("?")[0], e)
+    return None
+
+
+class PosterKeyError(Exception):
+    pass
+
+
+TMDB_API = "https://api.themoviedb.org/3"
+TMDB_IMAGE = "https://image.tmdb.org/t/p/w500"
+
+
+def tmdb_poster(title: DiscTitle, key: str) -> Poster | None:
+    # A v4 "read access token" is long and goes in a header; a v3 key is a parameter.
+    if len(key) > 40:
+        headers, auth = {"Authorization": f"Bearer {key}"}, {}
+    else:
+        headers, auth = {}, {"api_key": key}
+    kinds = ("tv", "movie") if title.is_series else ("movie", "tv")
+    for kind in kinds:
+        query = urllib.parse.urlencode({"query": title.name, "include_adult": "false", **auth})
+        data = _get_json(f"{TMDB_API}/search/{kind}?{query}", headers) or {}
+        for r in data.get("results", [])[:8]:
+            found = r.get("title") or r.get("name") or ""
+            alt = r.get("original_title") or r.get("original_name") or ""
+            if not (same_title(found, title.name) or same_title(alt, title.name)):
+                continue
+            path = r.get("poster_path")
+            if kind == "tv" and title.season is not None:
+                q = urllib.parse.urlencode(auth)
+                season = _get_json(f"{TMDB_API}/tv/{r['id']}/season/{title.season}?{q}", headers) or {}
+                path = season.get("poster_path") or path
+            if path:
+                return Poster(found, TMDB_IMAGE + path, "TMDB")
+    return None
+
+
+CINEMETA = "https://v3-cinemeta.strem.io/catalog/{kind}/top/search={query}.json"
+
+
+def cinemeta_poster(title: DiscTitle) -> Poster | None:
+    kinds = ("series", "movie") if title.is_series else ("movie", "series")
+    for kind in kinds:
+        url = CINEMETA.format(kind=kind, query=urllib.parse.quote(title.name))
+        data = _get_json(url) or {}
+        for meta in data.get("metas", [])[:8]:
+            if same_title(meta.get("name", ""), title.name) and meta.get("poster"):
+                poster = meta["poster"].replace("/poster/small/", "/poster/medium/")
+                return Poster(meta["name"], poster, "Cinemeta")
+    return None
 
 
 ITUNES_SEARCH = "https://itunes.apple.com/search"
 
 
-def _itunes(term: str, media: str, entity: str) -> list[dict]:
-    query = urllib.parse.urlencode({"term": term, "media": media, "entity": entity, "limit": 10})
-    try:
-        with urllib.request.urlopen(f"{ITUNES_SEARCH}?{query}", timeout=6) as resp:
-            return json.load(resp).get("results", [])
-    except (urllib.error.URLError, OSError, ValueError) as e:
-        log.debug("poster search failed: %s", e)
-        return []
-
-
-def find_poster(name: str) -> tuple[str, str] | None:
-    """(official title, poster URL) for a movie or TV season, from Apple's catalogue.
-
-    No key is needed. Posters come back at 100px; the same address serves
-    any size, so 600px is asked for.
-    """
-    if not name:
-        return None
-    season = re.search(r"\b(season|series)\s*(\d+)", name, re.I)
-    base = re.sub(r"[\s:–-]*\b(season|series)\s*\d+.*$", "", name, flags=re.I).strip() or name
-    searches = ([("tvShow", "tvSeason", "collectionName")] if season else []) + \
-               [("movie", "movie", "trackName"), ("tvShow", "tvSeason", "collectionName")]
-    want = _norm(base)
+def itunes_poster(title: DiscTitle) -> Poster | None:
+    searches = [("tvShow", "tvSeason", "collectionName"), ("movie", "movie", "trackName")]
+    if not title.is_series:
+        searches.reverse()
     for media, entity, field in searches:
-        results = [r for r in _itunes(base, media, entity) if r.get("artworkUrl100")]
-        if not results:
-            continue
-        exact = [r for r in results if _norm(r.get(field, "")).startswith(want)]
-        if season:
-            numbered = [r for r in exact or results
-                        if re.search(rf"\bseason {season.group(2)}\b", r.get(field, ""), re.I)]
-            exact = numbered or exact
-        if media == "movie" and not exact:
-            continue  # a loose movie match is worse than trying TV
-        best = (exact or results)[0]
-        art = best["artworkUrl100"].replace("100x100bb", "600x600bb")
-        log.info("poster for %r: %s (%s)", name, best.get(field), media)
-        return best.get(field) or name, art
-    found = wikipedia_poster(base)
-    if found:
-        return found
-    log.info("no poster found for %r", name)
+        query = urllib.parse.urlencode({"term": title.name, "media": media, "entity": entity, "limit": 10})
+        data = _get_json(f"{ITUNES_SEARCH}?{query}") or {}
+        results = [r for r in data.get("results", [])
+                   if r.get("artworkUrl100") and same_title(
+                       re.sub(r",?\s*(season|series)\s*\d+.*$", "", r.get(field, ""), flags=re.I),
+                       title.name)]
+        if title.season is not None:
+            numbered = [r for r in results
+                        if re.search(rf"\bseason {title.season}\b", r.get(field, ""), re.I)]
+            results = numbered or results
+        if results:
+            best = results[0]
+            name = re.sub(r",?\s*(season|series)\s*\d+.*$", "", best.get(field, ""), flags=re.I)
+            return Poster(name or title.name, best["artworkUrl100"].replace("100x100bb", "600x600bb"),
+                          "iTunes")
     return None
 
 
@@ -160,32 +325,36 @@ WIKI_API = "https://en.wikipedia.org/w/api.php"
 _SCREEN = re.compile(r"\b(film|movie|television|tv series|miniseries|series|anime|documentary)\b", re.I)
 
 
-def wikipedia_poster(name: str) -> tuple[str, str] | None:
-    """(page title, poster URL) from the Wikipedia article about the film or show.
-
-    Catches what the iTunes catalogue doesn't have, such as films not on sale
-    there yet. The article's lead image is normally its poster.
-    """
+def wikipedia_poster(title: DiscTitle) -> Poster | None:
     query = urllib.parse.urlencode({
         "action": "query", "format": "json", "formatversion": 2,
-        "generator": "search", "gsrsearch": f"{name} film OR series", "gsrlimit": 8,
-        "prop": "pageimages|description", "piprop": "thumbnail", "pithumbsize": 600, "pilicense": "any",
+        "generator": "search", "gsrsearch": f"{title.name} film OR series", "gsrlimit": 8,
+        "prop": "pageimages|description", "piprop": "thumbnail", "pithumbsize": 600,
+        "pilicense": "any",
     })
-    req = urllib.request.Request(f"{WIKI_API}?{query}",
-                                 headers={"User-Agent": "presence5 (Discord Rich Presence for PS5)"})
-    try:
-        with urllib.request.urlopen(req, timeout=6) as resp:
-            pages = json.load(resp).get("query", {}).get("pages", [])
-    except (urllib.error.URLError, OSError, ValueError) as e:
-        log.debug("Wikipedia search failed: %s", e)
-        return None
-    want = _norm(name)
+    pages = (_get_json(f"{WIKI_API}?{query}") or {}).get("query", {}).get("pages", [])
     for page in sorted(pages, key=lambda p: p.get("index", 99)):
-        title = page.get("title", "")
-        bare = _norm(re.sub(r"\s*\([^)]*\)$", "", title))  # "Backrooms (film)" -> "backrooms"
+        name = re.sub(r"\s*\([^)]*\)$", "", page.get("title", ""))  # "Backrooms (film)"
         thumb = page.get("thumbnail", {}).get("source")
-        about = page.get("description", "") + " " + title
-        if thumb and bare in (want, "the " + want, want.removeprefix("the ")) and _SCREEN.search(about):
-            log.info("poster for %r: Wikipedia, %s", name, title)
-            return title, thumb
+        about = page.get("description", "") + " " + page.get("title", "")
+        if thumb and _key(name) == _key(title.name) and _SCREEN.search(about):
+            return Poster(name, thumb, "Wikipedia")
+    return None
+
+
+def find_poster(title: DiscTitle, tmdb_key: str | None = None) -> Poster | None:
+    sources = []
+    if tmdb_key:
+        sources.append(("TMDB", lambda t: tmdb_poster(t, tmdb_key)))
+    sources += [("Cinemeta", cinemeta_poster), ("iTunes", itunes_poster), ("Wikipedia", wikipedia_poster)]
+    for name, source in sources:
+        try:
+            found = source(title)
+        except PosterKeyError:
+            log.warning("TMDB refused the key; check it in the settings")
+            continue
+        if found:
+            log.info("poster for %r: %s (%s)", title.name, found.title, found.source)
+            return found
+    log.info("no poster found for %r", title.name)
     return None
