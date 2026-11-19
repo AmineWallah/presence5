@@ -537,6 +537,26 @@ def build_emulator_menu_activity(since: int, console_image: str = CONSOLE_IMAGE)
     return activity
 
 
+def disc_dump(host: str) -> None:
+    """Two snapshots of the console's open files, ten seconds apart, to a text file."""
+    from ps5 import fetch_raw
+    name = time.strftime("presence5-disc-dump-%H%M%S.txt")
+    parts = []
+    try:
+        for command in ("DISCDEBUG", "POSDEBUG", "DUMP"):
+            print(f"asking the console: {command} ...")
+            parts.append(f"=== {command} ===\n{fetch_raw(host, command, PAYLOAD_PORT)}")
+        print("waiting 10 seconds for a second snapshot ...")
+        time.sleep(10)
+        for command in ("POSDEBUG", "DUMP"):
+            parts.append(f"=== {command} (10 s later) ===\n{fetch_raw(host, command, PAYLOAD_PORT)}")
+    except ConsoleUnreachable:
+        print("The console didn't answer. Is the payload running?")
+    with open(name, "w", encoding="utf-8") as f:
+        f.write("\n".join(parts))
+    print(f"Saved {os.path.abspath(name)}")
+
+
 def valid_ipv4(ip_str: str) -> str:
     """For argparse validation"""
     try:
@@ -582,6 +602,9 @@ def main():
     parser.add_argument('--logo-url', default=None, metavar='URL',
                         help="Public address of the PlayStation logo to show (default: the "
                              "project's assets/ps-logo.png)")
+    parser.add_argument('--disc-dump', action='store_true',
+                        help="Write a report on how the console is reading the disc to "
+                             "presence5-disc-dump.txt, then exit (for bug reports)")
     parser.add_argument('--verbose', '-v', action='store_true', help="Enable verbose logging")
 
     args = parser.parse_args()
@@ -591,6 +614,10 @@ def main():
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         datefmt="%H:%M:%S",
     )
+
+    if args.disc_dump:
+        disc_dump(args.ps5_ip)
+        return
 
     client = PresenceClient(args.ps5_ip, PAYLOAD_PORT, args.discord,
                             show_menu=not args.no_menu, sgdb_key=args.sgdb_key, art_kind=args.art,

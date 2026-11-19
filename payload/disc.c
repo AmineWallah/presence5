@@ -905,10 +905,92 @@ void disc_position(char* out, size_t out_size, bool debug) {
         append(out, out_size, "PROBE %s\n", line, 0);
     }
 }
+
+// Everything the console's processes have open, for working out how the disc
+// player reads the disc. Lines:
+//   PROC <pid> <name> files=<n> | PROC <pid> <name> errno=<e>
+//   FD <pid> fd=<n> type=<t> vtype=<v> flags=<f> off=<offset> size=<size> <path>
+void disc_dump(char* out, size_t out_size) {
+    size_t at = 0;
+    out[0] = '\0';
+#define DUMP(...) do { if (at < out_size) { int w_ = snprintf(out + at, out_size - at, __VA_ARGS__); \
+                       if (w_ > 0) at += (size_t)w_; } } while (0)
+    pid_t self = getpid();
+    uint64_t authid = kernel_get_ucred_authid(self);
+    uint8_t caps[16], all[16];
+    memset(all, 0xff, sizeof(all));
+    kernel_get_ucred_caps(self, caps);
+    kernel_set_ucred_authid(self, 0x4800000000010003ull);
+    kernel_set_ucred_caps(self, all);
+
+    DUMP("SIZES kinfo_proc=%d kinfo_file=%d\n", (int)sizeof(struct kinfo_proc), (int)sizeof(struct kinfo_file));
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PROC, 0};
+    size_t len;
+    uint8_t* procs = sysctl_alloc(mib, 4, &len);
+    if (procs == NULL) {
+        DUMP("PROCLIST errno=%d\n", errno);
+    }
+    for (size_t p = 0; procs && p + sizeof(int) <= len;) {
+        struct kinfo_proc* kp = (struct kinfo_proc*)(procs + p);
+        if (kp->ki_structsize <= 0) {
+            DUMP("PROCLIST bad structsize %d at %d of %d\n", kp->ki_structsize, (int)p, (int)len);
+            break;
+        }
+        p += (size_t)kp->ki_structsize;
+        pid_t pid = kp->ki_pid;
+        int fmib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_FILEDESC, pid};
+        size_t flen;
+        uint8_t* files = sysctl_alloc(fmib, 4, &flen);
+        if (files == NULL) {
+            DUMP("PROC %d %.19s errno=%d\n", (int)pid, kp->ki_comm, errno);
+            continue;
+        }
+        int count = 0;
+        size_t mark = at;
+        DUMP("PROC %d %.19s files=      \n", (int)pid, kp->ki_comm);
+        for (size_t f = 0; f + 16 <= flen;) {
+            struct kinfo_file* kf = (struct kinfo_file*)(files + f);
+            if (kf->kf_structsize <= 0) {
+                break;
+            }
+            f += (size_t)kf->kf_structsize;
+            count++;
+            if (kf->kf_type != KF_TYPE_VNODE) {
+                continue;
+            }
+            const char* path = kf->kf_path;
+            if (ends_with(path, ".sprx") || ends_with(path, ".prx") || ends_with(path, ".elf") ||
+                ends_with(path, ".self") || strncmp(path, "/dev/null", 9) == 0 ||
+                strncmp(path, "/dev/console", 12) == 0 || strncmp(path, "/dev/deci", 9) == 0) {
+                continue;
+            }
+            DUMP("FD %d fd=%d vtype=%d flags=%x off=%lld size=%llu %s\n", (int)pid, kf->kf_fd,
+                 kf->kf_vnode_type, kf->kf_flags, (long long)kf->kf_offset,
+                 (unsigned long long)kf->kf_un.kf_file.kf_file_size, path);
+        }
+        // Fill in the count on the PROC line.
+        char num[8];
+        snprintf(num, sizeof(num), "%-6d", count);
+        char* slot = strstr(out + mark, "files=");
+        if (slot) {
+            memcpy(slot + 6, num, 6);
+        }
+        free(files);
+    }
+    free(procs);
+    kernel_set_ucred_authid(self, authid);
+    kernel_set_ucred_caps(self, caps);
+    DUMP("END\n");
+#undef DUMP
+}
 #else
 void disc_position(char* out, size_t out_size, bool debug) {
     (void)debug;
     snprintf(out, out_size, "STREAM %s", getenv("FAKE_STREAM") ? getenv("FAKE_STREAM") : "");
     (void)stream_sizes;
+}
+
+void disc_dump(char* out, size_t out_size) {
+    snprintf(out, out_size, "END\n");
 }
 #endif

@@ -139,6 +139,16 @@ def fetch_position(host: str, port: int = 8000) -> list[StreamRead] | None:
     return reads
 
 
+def fetch_raw(host: str, command: str, port: int = 8000, timeout: float = 40) -> str:
+    """Send one command to the payload and return everything it answers."""
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as sock:
+            sock.sendall(command.encode() + b"\n")
+            return sock.makefile("r", encoding="utf-8", errors="replace").read()
+    except OSError as e:
+        raise ConsoleUnreachable from e
+
+
 if __name__ == "__main__":
     # Quick standalone check against the console.
     logging.basicConfig(level=logging.DEBUG)
