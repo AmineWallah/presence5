@@ -801,7 +801,7 @@ static void* sysctl_alloc(int* mib, u_int len_mib, size_t* len) {
 // The layout of struct file is not assumed: it is worked out from a file this
 // process opens itself (seek to a known offset, then look for that number).
 
-#define FILE_WORDS 16
+#define FILE_WORDS 32
 #define FDE_SIZE 0x30  // struct filedescent
 #define MAX_FDS 4096
 
@@ -815,8 +815,7 @@ static struct {
     int w_offset;     // word index of f_offset
     int w_nextoff;    // word index of f_nextoff, or -1
     int w_vnode;
-    uint16_t vtype;   // f_type of a file on disk
-    char why[96];
+    char why[160];
 } lay;
 
 static uint64_t proc_table(pid_t pid, int* nfiles) {
@@ -850,80 +849,108 @@ static const char* stream_root(void) {
     return NULL;
 }
 
+static char cal_words[4096];  // the raw struct file words, for the diagnostic
+
+static void note_words(const char* label, const uint64_t* w) {
+    size_t at = strlen(cal_words);
+    at += (size_t)snprintf(cal_words + at, sizeof(cal_words) - at, "WORDS %s", label);
+    for (int i = 0; i < FILE_WORDS && at + 20 < sizeof(cal_words); i++) {
+        at += (size_t)snprintf(cal_words + at, sizeof(cal_words) - at, " %llx", (unsigned long long)w[i]);
+    }
+    if (at + 2 < sizeof(cal_words)) {
+        strcpy(cal_words + at, "\n");
+    }
+}
+
 static void calibrate(const stream_file* streams, int nstreams) {
     if (lay.tried && lay.ok) {
         return;
     }
     memset(&lay, 0, sizeof(lay));
+    cal_words[0] = '\0';
     lay.tried = true;
-    lay.w_nextoff = -1;
+    lay.w_nextoff = lay.w_offset = lay.w_vnode = -1;
     const char* root = stream_root();
-    const stream_file* pick = NULL;
+    const stream_file *a = NULL, *b = NULL;
     for (int i = 0; i < nstreams; i++) {
         if (streams[i].size > (8u << 20)) {
-            pick = &streams[i];
-            break;
+            if (a == NULL) {
+                a = &streams[i];
+            } else if (b == NULL) {
+                b = &streams[i];
+            }
         }
     }
-    if (root == NULL || pick == NULL) {
-        snprintf(lay.why, sizeof(lay.why), "no stream file to test with");
+    if (root == NULL || a == NULL || b == NULL) {
+        snprintf(lay.why, sizeof(lay.why), "no stream files to test with");
         return;
     }
     char path[512];
-    snprintf(path, sizeof(path), "%s/BDMV/STREAM/%s.m2ts", root, pick->clip);
-    int fd = open(path, O_RDONLY);
-    if (fd < 0) {
-        snprintf(lay.why, sizeof(lay.why), "open test file errno %d", errno);
-        return;
+    snprintf(path, sizeof(path), "%s/BDMV/STREAM/%s.m2ts", root, a->clip);
+    int fd1 = open(path, O_RDONLY);
+    int fd2 = open(path, O_RDONLY);
+    snprintf(path, sizeof(path), "%s/BDMV/STREAM/%s.m2ts", root, b->clip);
+    int fd3 = open(path, O_RDONLY);
+    if (fd1 < 0 || fd2 < 0 || fd3 < 0) {
+        snprintf(lay.why, sizeof(lay.why), "open test files errno %d", errno);
+        goto done;
     }
     pid_t self = getpid();
     const uint64_t mark = 0x345000;
-    uint64_t w0[FILE_WORDS], w1[FILE_WORDS], w2[FILE_WORDS];
+    uint64_t w1[FILE_WORDS], w2[FILE_WORDS], w3[FILE_WORDS], r1[FILE_WORDS], r2[FILE_WORDS];
     int nfiles = 0;
     uint64_t tbl = proc_table(self, &nfiles);
-    uint64_t file = (uint64_t)kernel_get_proc_file(self, fd);
-    if (tbl == 0 || nfiles <= fd || !is_kptr(file)) {
+    uint64_t f1 = (uint64_t)kernel_get_proc_file(self, fd1);
+    uint64_t f2 = (uint64_t)kernel_get_proc_file(self, fd2);
+    uint64_t f3 = (uint64_t)kernel_get_proc_file(self, fd3);
+    if (tbl == 0 || nfiles <= fd3 || !is_kptr(f1) || !is_kptr(f2) || !is_kptr(f3)) {
         snprintf(lay.why, sizeof(lay.why), "own file table not understood (tbl %d nfiles %d)", tbl != 0, nfiles);
-        close(fd);
-        return;
+        goto done;
     }
-    lay.fast = kernel_getlong((intptr_t)(tbl + 8 + (uint64_t)fd * FDE_SIZE)) == file;
-    lseek(fd, (off_t)mark, SEEK_SET);
-    if (!read_file_words(file, w0)) {
+    lay.fast = kernel_getlong((intptr_t)(tbl + 8 + (uint64_t)fd1 * FDE_SIZE)) == f1;
+    off_t sought = lseek(fd1, (off_t)mark, SEEK_SET);
+    if (!read_file_words(f1, w1) || !read_file_words(f2, w2) || !read_file_words(f3, w3)) {
         snprintf(lay.why, sizeof(lay.why), "can't read own struct file");
-        close(fd);
-        return;
+        goto done;
     }
-    lay.w_offset = -1;
+    note_words("A-sought", w1);
+    note_words("A-again", w2);
+    note_words("B", w3);
     for (int i = 0; i < FILE_WORDS; i++) {
-        if (w0[i] == mark) {
+        if (lay.w_offset < 0 && w1[i] == mark && w2[i] != mark) {
             lay.w_offset = i;
-            break;
+        }
+        // The vnode: the same for two opens of one file, different for another file.
+        if (lay.w_vnode < 0 && is_kptr(w1[i]) && w1[i] == w2[i] && is_kptr(w3[i]) && w3[i] != w1[i]) {
+            lay.w_vnode = i;
         }
     }
-    lay.w_vnode = 3;
-    lay.vtype = (uint16_t)w0[4];
-    if (lay.w_offset < 0 || !is_kptr(w0[lay.w_vnode])) {
-        snprintf(lay.why, sizeof(lay.why), "struct file layout not recognised");
-        close(fd);
-        return;
+    if (lay.w_offset < 0 || lay.w_vnode < 0) {
+        snprintf(lay.why, sizeof(lay.why), "struct file layout not recognised (offset@%d vnode@%d lseek %lld)",
+                 lay.w_offset, lay.w_vnode, (long long)sought);
+        goto done;
     }
     static uint8_t buf[SECTOR];
-    if (read(fd, buf, sizeof(buf)) == (ssize_t)sizeof(buf) && read_file_words(file, w1)) {
-        lseek(fd, 0, SEEK_SET);
-        if (read_file_words(file, w2)) {
+    ssize_t got = read(fd1, buf, sizeof(buf));
+    if (got == (ssize_t)sizeof(buf) && read_file_words(f1, r1)) {
+        note_words("A-read", r1);
+        lseek(fd1, 0, SEEK_SET);
+        if (read_file_words(f1, r2)) {
             for (int i = 0; i < FILE_WORDS; i++) {
-                if (i != lay.w_offset && w1[i] == mark + SECTOR && w2[i] == mark + SECTOR) {
+                if (i != lay.w_offset && r1[i] == mark + SECTOR && r2[i] == mark + SECTOR) {
                     lay.w_nextoff = i;
                     break;
                 }
             }
         }
     }
-    close(fd);
     lay.ok = true;
-    snprintf(lay.why, sizeof(lay.why), "ok offset@%d nextoff@%d fast=%d vtype=%u", lay.w_offset * 8,
-             lay.w_nextoff * 8, lay.fast, lay.vtype);
+    snprintf(lay.why, sizeof(lay.why), "ok offset@%d nextoff@%d vnode@%d fast=%d read=%d", lay.w_offset * 8,
+             lay.w_nextoff * 8, lay.w_vnode * 8, lay.fast, (int)got);
+done:
+    if (fd1 >= 0) close(fd1);
+    if (fd2 >= 0) close(fd2);
+    if (fd3 >= 0) close(fd3);
 }
 
 typedef struct {
@@ -1033,11 +1060,11 @@ static void pos_file(pid_t pid, const char* name, int fd, const uint64_t* w, voi
     }
     char line[160];
     if (c->dump) {
-        if ((uint16_t)w[4] != lay.vtype && k == NULL) {
+        if (!is_kptr(vnode)) {
             return;
         }
-        snprintf(line, sizeof(line), "%d %.19s fd=%d type=%u vnode=%llx off=%llu next=%llu clip=%s", (int)pid,
-                 name, fd, (unsigned)(uint16_t)w[4], (unsigned long long)vnode, (unsigned long long)offset,
+        snprintf(line, sizeof(line), "%d %.19s fd=%d vnode=%llx off=%llu next=%llu clip=%s", (int)pid,
+                 name, fd, (unsigned long long)vnode, (unsigned long long)offset,
                  (unsigned long long)nextoff, k ? k->clip : "-");
         append(c->out, c->size, "FD %s\n", line, 0);
         return;
@@ -1078,10 +1105,13 @@ static void probe(char* out, size_t out_size, bool debug, bool dump) {
     kernel_set_ucred_caps(self, caps);
 
     if (debug || dump) {
-        char line[256];
+        char line[400];
         snprintf(line, sizeof(line), "procs %d readable %d streams-on-disc %d known-vnodes %d found %d layout: %s",
                  nprocs, scanned, nstreams, c.nknown, c.found, lay.why);
         append(out, out_size, "PROBE %s\n", line, 0);
+        if (dump) {
+            append(out, out_size, "%s", cal_words, 0);
+        }
     }
 }
 
