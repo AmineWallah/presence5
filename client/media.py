@@ -11,6 +11,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 
 log = logging.getLogger(__name__)
 
@@ -263,6 +264,7 @@ class Poster:
     title: str   # the official title
     url: str
     source: str
+    imdb: str | None = None  # "tt0773262", when the source knows it
 
 
 _STOP = {"the", "a", "an", "of", "and", "in", "on", "to", "for"}
@@ -305,6 +307,9 @@ def match_score(found: str, wanted: str) -> int:
     wa = [w for w in a.split() if w not in _STOP]
     wb = [w for w in b.split() if w not in _STOP]
     if len(wb) >= 2 and set(wb) <= set(wa) and len(wb) * 2 >= len(wa):
+        return 1
+    # Nearly the same spelling ("Starwars: A New Hope" / "Star Wars - New Hope").
+    if SequenceMatcher(None, a, b).ratio() >= 0.8:
         return 1
     return 0
 
@@ -370,11 +375,16 @@ def _tmdb_search(title: DiscTitle, key: str, kind: str) -> dict | None:
                                  r.get("original_name")), title.name)
 
 
-def tmdb_season_poster(title: DiscTitle, key: str) -> Poster | None:
-    show = _tmdb_search(title, key, "tv")
+def tmdb_season_poster(title: DiscTitle, key: str, imdb: str | None = None) -> Poster | None:
+    headers, auth = _tmdb_auth(key)
+    show = None
+    if imdb:  # the exact show, no name search
+        q = urllib.parse.urlencode({"external_source": "imdb_id", **auth})
+        found = _get_json(f"{TMDB_API}/find/{imdb}?{q}", headers, key_errors=True) or {}
+        show = (found.get("tv_results") or [None])[0]
+    show = show or _tmdb_search(title, key, "tv")
     if not show:
         return None
-    headers, auth = _tmdb_auth(key)
     q = urllib.parse.urlencode(auth)
     season = _get_json(f"{TMDB_API}/tv/{show['id']}/season/{title.season}?{q}", headers) or {}
     if season.get("poster_path"):
@@ -515,10 +525,15 @@ def _ani_follow_sequels(first: dict, season: int) -> dict | None:
 TVMAZE = "https://api.tvmaze.com"
 
 
-def tvmaze_season_poster(title: DiscTitle) -> Poster | None:
-    q = urllib.parse.urlencode({"q": title.name})
-    shows = [e.get("show") or {} for e in (_get_json(f"{TVMAZE}/search/shows?{q}") or [])[:8]]
-    show = best_match(shows, lambda s: (s.get("name"),), title.name)
+def tvmaze_season_poster(title: DiscTitle, imdb: str | None = None) -> Poster | None:
+    show = None
+    if imdb:  # the exact show by its IMDb id, no name search
+        show = _get_json(f"{TVMAZE}/lookup/shows?imdb={imdb}")
+        show = show if isinstance(show, dict) and show.get("id") else None
+    if not show:
+        q = urllib.parse.urlencode({"q": title.name})
+        shows = [e.get("show") or {} for e in (_get_json(f"{TVMAZE}/search/shows?{q}") or [])[:8]]
+        show = best_match(shows, lambda s: (s.get("name"),), title.name)
     if not show:
         return None
     for season in _get_json(f"{TVMAZE}/shows/{show['id']}/seasons") or []:
@@ -539,8 +554,9 @@ def cinemeta_poster(title: DiscTitle) -> Poster | None:
         metas = [m for m in ((_get_json(url) or {}).get("metas") or [])[:10] if m.get("poster")]
         meta = best_match(metas, lambda m: (m.get("name"),), title.name)
         if meta:
+            imdb = meta.get("imdb_id") or meta.get("id") or ""
             return Poster(meta["name"], meta["poster"].replace("/poster/small/", "/poster/medium/"),
-                          "Cinemeta")
+                          "Cinemeta", imdb if re.fullmatch(r"tt\d+", imdb) else None)
     return None
 
 
@@ -632,34 +648,44 @@ def wikipedia_poster(title: DiscTitle) -> Poster | None:
 
 
 # --- Putting them together -----------------------------------------------------------
+#
+# The disc's name is first pinned to one film or show (Cinemeta gives its
+# official title and IMDb id). Sources that can look a show up by that id do,
+# so they can't land on a different show with a similar name; the others
+# search by the disc's name and then by the official title.
 
-def _season_sources(tmdb_key: str | None) -> list:
-    sources = [("TMDB season", lambda t: tmdb_season_poster(t, tmdb_key))] if tmdb_key else []
-    return sources + [("AniList", anilist_season_poster), ("TVmaze season", tvmaze_season_poster),
+def _season_sources(tmdb_key: str | None, imdb: str | None) -> list:
+    sources = []
+    if tmdb_key:
+        sources.append(("TMDB season", lambda t: tmdb_season_poster(t, tmdb_key, imdb)))
+    return sources + [("AniList", anilist_season_poster),
+                      ("TVmaze season", lambda t: tvmaze_season_poster(t, imdb)),
                       ("iTunes season", itunes_season_poster),
                       ("Wikipedia season", wikipedia_season_poster)]
 
 
 def _title_sources(tmdb_key: str | None) -> list:
     sources = [("TMDB", lambda t: tmdb_poster(t, tmdb_key))] if tmdb_key else []
-    return sources + [("Cinemeta", cinemeta_poster), ("iTunes", itunes_poster),
-                      ("Wikipedia", wikipedia_poster)]
+    return sources + [("iTunes", itunes_poster), ("Wikipedia", wikipedia_poster)]
 
 
-def _first(sources: list, title: DiscTitle, report: list | None) -> Poster | None:
+def _first(sources: list, titles: list, report: list | None) -> Poster | None:
     chosen = None
     for name, source in sources:
-        try:
-            found = source(title)
-            note = f"{found.title} -> {found.url}" if found else "nothing"
-        except PosterKeyError:
-            log.warning("TMDB refused the key; check it in the settings")
-            found, note = None, "key refused"
-        except Exception as e:  # one broken source mustn't stop the others
-            log.debug("poster source %s failed: %r", name, e)
-            found, note = None, f"error: {e!r}"
-        if report is not None:
-            report.append(f"  {name:17} [{title.name}]: {note}")
+        for title in titles:
+            try:
+                found = source(title)
+                note = f"{found.title} -> {found.url}" if found else "nothing"
+            except PosterKeyError:
+                log.warning("TMDB refused the key; check it in the settings")
+                found, note = None, "key refused"
+            except Exception as e:  # one broken source mustn't stop the others
+                log.debug("poster source %s failed: %r", name, e)
+                found, note = None, f"error: {e!r}"
+            if report is not None:
+                report.append(f"  {name:17} [{title.name}]: {note}")
+            if found:
+                break
         if found and chosen is None:
             chosen = found
             if report is None:
@@ -671,17 +697,32 @@ def find_poster(title: DiscTitle, tmdb_key: str | None = None,
                 report: list | None = None) -> Poster | None:
     """The poster for a disc. With report (a list), every source is tried and
     what each answered is added to it."""
+    try:
+        ident = cinemeta_poster(title)
+    except Exception as e:
+        log.debug("Cinemeta failed: %r", e)
+        ident = None
+    if report is not None:
+        report.append(f"  identified as: {ident.title} ({ident.imdb})" if ident
+                      else "  identified as: (Cinemeta has no match)")
+    titles = [title]
+    if ident and _key(ident.title) != _key(title.name):
+        titles.append(DiscTitle(ident.title, title.season, title.disc, title.volume))
+    imdb = ident.imdb if ident else None
+
     season = None
     if title.season is not None:
-        season = _first(_season_sources(tmdb_key), title, report)
+        season = _first(_season_sources(tmdb_key, imdb), titles, report)
     show = None
     if season is None or report is not None:
-        show = _first(_title_sources(tmdb_key), title, report)
-    # The disc may abbreviate ("ReZero"): try the season again under the official name.
-    if title.season is not None and season is None and show and _key(show.title) != _key(title.name):
-        official = DiscTitle(show.title, title.season, title.disc, title.volume)
-        season = _first(_season_sources(tmdb_key), official, report)
+        sources = _title_sources(tmdb_key)
+        if tmdb_key:  # TMDB, then Cinemeta's own poster, then the rest
+            show = _first(sources[:1], titles, report)
+            sources = sources[1:]
+        show = show or ident or _first(sources, titles, report)
     found = season or show
+    if found and ident:
+        found = Poster(ident.title, found.url, found.source, imdb)
     if report is not None:
         report.append(f"  => {found.source}: {found.title} -> {found.url}" if found else "  => nothing")
     if found:
