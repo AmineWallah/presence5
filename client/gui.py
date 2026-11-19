@@ -43,7 +43,8 @@ class Worker(QThread):
     cover_loaded = Signal(str, bytes)  # image URL, image bytes (empty if it failed)
 
     def __init__(self, host: str, discord_path: str | None, interval: int,
-                 show_menu: bool, sgdb_key: str | None, art_kind: str, logo_url: str | None):
+                 show_menu: bool, sgdb_key: str | None, art_kind: str, logo_url: str | None,
+                 show_progress: bool):
         super().__init__()
         self.host = host
         self.discord_path = discord_path
@@ -52,11 +53,13 @@ class Worker(QThread):
         self.sgdb_key = sgdb_key
         self.art_kind = art_kind
         self.logo_url = logo_url
+        self.show_progress = show_progress
 
     def run(self) -> None:
         client = PresenceClient(self.host, PAYLOAD_PORT, self.discord_path,
                                 show_menu=self.show_menu, sgdb_key=self.sgdb_key,
-                                art_kind=self.art_kind, logo_url=self.logo_url)
+                                art_kind=self.art_kind, logo_url=self.logo_url,
+                                show_progress=self.show_progress)
         last_image_url = None
         try:
             while not self.isInterruptionRequested():
@@ -70,7 +73,8 @@ class Worker(QThread):
                     console_reachable=client.console_reachable,
                     discord_connected=client.discord_connected,
                     title_id=client.title_id,
-                    name=(client.title.name if client.title else client.title_id),
+                    name=(client.menu_text if client.in_menu
+                          else client.title.name if client.title else client.title_id),
                     image_url=image_url,
                     started_at=client.started_at,
                     in_menu=client.in_menu,
@@ -156,6 +160,12 @@ class MainWindow(QWidget):
         self.menu_input = QCheckBox("Show \u201cBrowsing the menu\u201d on the home screen")
         self.menu_input.setChecked(self.settings.value("show_menu", True, bool))
 
+        self.progress_input = QCheckBox("Progress bar for movie discs (estimated)")
+        self.progress_input.setChecked(self.settings.value("show_progress", True, bool))
+        self.progress_input.setToolTip(
+            "Counts from when the disc player opened, using the movie's length on the disc. "
+            "Pausing or skipping isn't seen, so it can drift.")
+
         self.sgdb_input = QLineEdit(self.settings.value("sgdb_key", "", str))
         self.sgdb_input.setEchoMode(QLineEdit.EchoMode.Password)
         self.sgdb_input.setPlaceholderText("Optional: SteamGridDB API key")
@@ -185,6 +195,7 @@ class MainWindow(QWidget):
         form.addRow("Artwork type", self.art_input)
         form.addRow("Console logo", self.logo_input)
         form.addRow("", self.menu_input)
+        form.addRow("", self.progress_input)
 
         self.error_label = QLabel()
         self.error_label.setStyleSheet(f"color: {RED};")
@@ -334,6 +345,7 @@ class MainWindow(QWidget):
         sgdb_key = self.sgdb_input.text().strip() or None
         art_kind = self.art_input.currentData()
         logo_url = self.logo_input.text().strip() or None
+        show_progress = self.progress_input.isChecked()
         if logo_url and not logo_url.startswith(("https://", "http://")):
             self.show_error("The console logo must be a web address (https://…).")
             self.logo_input.setFocus()
@@ -346,6 +358,7 @@ class MainWindow(QWidget):
         self.settings.setValue("sgdb_key", sgdb_key or "")
         self.settings.setValue("art_kind", art_kind)
         self.settings.setValue("logo_url", logo_url or "")
+        self.settings.setValue("show_progress", show_progress)
 
         self.error_label.hide()
         self.set_inputs_enabled(False)
@@ -353,7 +366,8 @@ class MainWindow(QWidget):
         self.set_status(self.console_status, GREY, "Console: connecting…")
         self.set_status(self.discord_status, GREY, "Discord: connecting…")
 
-        self.worker = Worker(host, discord_path, interval, show_menu, sgdb_key, art_kind, logo_url)
+        self.worker = Worker(host, discord_path, interval, show_menu, sgdb_key, art_kind, logo_url,
+                             show_progress)
         self.worker.updated.connect(self.on_updated)
         self.worker.cover_loaded.connect(self.on_cover_loaded)
         self.worker.finished.connect(self.on_worker_finished)
@@ -403,8 +417,8 @@ class MainWindow(QWidget):
 
         if snap.in_menu:
             if self.tray is not None:
-                self.tray.setToolTip(f"presence5: {MENU_TEXT}")
-            self.game_name.setText(MENU_TEXT)
+                self.tray.setToolTip(f"presence5: {snap.name or MENU_TEXT}")
+            self.game_name.setText(snap.name or MENU_TEXT)
             self.game_id.hide()
             self.elapsed.show()
             self.refresh_elapsed()
@@ -487,7 +501,8 @@ class MainWindow(QWidget):
 
     def set_inputs_enabled(self, enabled: bool) -> None:
         for widget in (self.ip_input, self.discord_input, self.interval_input,
-                       self.menu_input, self.sgdb_input, self.art_input, self.logo_input):
+                       self.menu_input, self.sgdb_input, self.art_input, self.logo_input,
+                       self.progress_input):
             widget.setEnabled(enabled)
 
     @staticmethod

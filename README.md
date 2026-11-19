@@ -70,6 +70,7 @@ The other settings are optional:
 | --- | --- |
 | Artwork key | A [SteamGridDB](https://www.steamgriddb.com) API key, for game logos and icons. See [Game artwork](#game-artwork). |
 | Artwork type | Which SteamGridDB picture to show: **Logo**, **Icon** or **Cover**. |
+| Progress bar for movie discs | Shows an estimated progress bar while a Blu-ray plays. See [Movies and TV](#movies-and-tv). |
 | Console logo | Public web address of the PlayStation logo to show. Leave empty for the project's own (see [The PlayStation logo](#the-playstation-logo)). |
 | Show "Browsing the menu" | When ticked, Discord shows *Playing PlayStation 5 / Browsing the menu* while you are on the home screen. Untick it to show nothing there. |
 
@@ -94,6 +95,7 @@ presence5-cli.exe <PS5_IP>
 | `--no-menu` | Show nothing on Discord while the console is on the home screen. |
 | `--sgdb-key KEY` | SteamGridDB API key for game artwork. Can also be set with the `SGDB_API_KEY` environment variable. |
 | `--art {logo,icon,cover}` | Which SteamGridDB picture to show. Default: `logo`. |
+| `--no-progress` | No estimated progress bar for movie discs. |
 | `--logo-url URL` | Public web address of the PlayStation logo to show. |
 | `-v`, `--verbose` | Print debug output. Useful when reporting an issue. |
 
@@ -142,6 +144,9 @@ on Windows and the Linux ones on Linux.
 | In a game | The game's name, *Playing on PlayStation 5* under it, the game's artwork with a small PlayStation logo, and the time played | Playing *game name* |
 | In a PS2 game in PS5SX2 | The PS2 game's name, *Playing on PlayStation 5*, *PS2 · PS5SX2*, the PS2 cover with a small PS5SX2 icon | Playing *game name* |
 | In PS5SX2's menu | **PS5SX2**, *Browsing the PS2 library*, the PS5SX2 icon | Playing PS5SX2 |
+| Watching a Blu-ray | **Watching** the movie's name, its poster, *Blu-ray*, and a progress bar | Watching *movie name* |
+| In a streaming app (Netflix, YouTube, Crunchyroll…) | **Watching** the app's name and its icon | Watching *app name* |
+| In a system app (Settings, PlayStation Store…) | **PlayStation 5** and what you're doing, e.g. *In Settings* | Playing PlayStation 5 |
 | On the home screen | **PlayStation 5**, *Browsing the menu*, the PlayStation logo, and the time since you left your last game | Playing PlayStation 5 |
 | Off, or the payload is not running | Nothing | Nothing |
 
@@ -189,6 +194,27 @@ the 2018 game.
 
 The settings page is on unless you've turned it off with PS5SX2's `nowebui` flag. Without it, the
 client shows the name of the tile you started (or PS5SX2) with PS5SX2's icon.
+
+## Movies and TV
+
+When the PS5's disc player (`NPXS40140`) is open, the client asks the payload about the disc:
+
+- **Name.** Most commercial Blu-rays carry their title in `BDMV/META/DL/bdmt_*.xml`. The client
+  tidies it ("THE BACKROOMS [Blu-ray]" becomes "The Backrooms") and shows it as *Watching The
+  Backrooms*. Discs without that file show as *Blu-ray*; DVDs show as *DVD*.
+- **Poster.** The name is looked up in Apple's iTunes catalogue (no key needed), which has posters
+  for movies and TV seasons.
+- **Progress bar.** The movie's length is the longest playlist on the disc. The bar runs from when
+  the disc player opened to that length later. The console doesn't say where playback actually
+  is, so trailers, menus, pausing and skipping make the bar drift; it disappears once the
+  estimated end has passed. Turn it off with the setting or `--no-progress`.
+
+This needs the payload from this version; with an older payload, a disc shows as *Blu-ray Disc
+Player*.
+
+Streaming apps (Netflix, YouTube, Disney+, Prime Video, Crunchyroll, Max, Plex and others) show as
+*Watching* the app, and music apps such as Spotify as *Listening to* it. Which show or song is
+playing isn't available to the payload, so there's no title or progress bar for those.
 
 ## The PlayStation logo
 
@@ -240,6 +266,7 @@ them.
 - [ps2-covers](https://github.com/xlenore/ps2-covers) by xlenore, for PS2 covers.
 - [ps5-homebrew-catalog](https://github.com/darkxex/ps5-homebrew-catalog) by darkxex, for homebrew
   icons.
+- Posters from Apple's [iTunes Search API](https://performance-partners.apple.com/search-api).
 - Fallback PlayStation logo from [dashboard-icons](https://github.com/homarr-labs/dashboard-icons)
   (Apache 2.0).
 

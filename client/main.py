@@ -1,8 +1,10 @@
-from ps5 import fetch_state, GameState, ConsoleUnreachable, fetch_param
+from ps5 import fetch_state, GameState, ConsoleUnreachable, fetch_param, fetch_disc, DiscInfo
 from titles import TitleInfo, title_from_param, lookup_ps4_title, store_image_for
 from discord_games import GameList
 from artwork import find_artwork, ArtworkError, KINDS as ART_KINDS
 from homebrew import homebrew_icon
+from media import (DISC_PLAYER, system_app, app_kind, clean_disc_name, tidy_case,
+                   find_poster)
 import ps5sx2
 from ps5sx2 import EmulatorAPI, is_ps5sx2
 from discord_ipc import DiscordIPC, DiscordUnavailable, APP_ID, default_discord_path
@@ -21,6 +23,8 @@ PAYLOAD_PORT = 8000  # Fixed in the PS5 payload
 CONSOLE_NAME = "PlayStation 5"
 # The line under the game's name while playing.
 PLAYING_TEXT = "Playing on PlayStation 5"
+WATCHING_TEXT = "Watching on PlayStation 5"
+LISTENING_TEXT = "Listening on PlayStation 5"
 # The PlayStation logo Discord shows. Discord can only show pictures from a public
 # web address, so the logo in assets/ps-logo.png has to be online somewhere. The
 # first of these that loads is used; --logo-url (or the GUI's "Console logo")
@@ -37,6 +41,10 @@ CONSOLE_IMAGES = [
 ]
 CONSOLE_IMAGE = CONSOLE_IMAGES[-1]
 MENU_TEXT = "Browsing the menu"
+
+# Discord's activity types: the header word on the card and in the member list.
+PLAYING, LISTENING, WATCHING = 0, 2, 3
+DISC_RETRIES = 3  # polls to wait for a disc that wasn't readable yet
 
 # Discord's status_display_type: which line the member list shows after "Playing".
 SHOW_NAME, SHOW_STATE, SHOW_DETAILS = 0, 1, 2
@@ -70,7 +78,7 @@ def pick_console_image(custom: str | None = None) -> str:
 class PresenceClient:
     def __init__(self, host: str, port: int, discord_path: str | None = None,
                  show_menu: bool = True, sgdb_key: str | None = None, art_kind: str = "logo",
-                 logo_url: str | None = None):
+                 logo_url: str | None = None, show_progress: bool = True):
         self.host = host
         self.port = port
         self.show_menu = show_menu
@@ -86,6 +94,10 @@ class PresenceClient:
         self.platform_ok = True   # set False once Discord refuses the "platform" field
         self.art_warning: str | None = None  # last SteamGridDB problem, for the GUI
         self.console_image = pick_console_image(logo_url or None)
+        self.show_progress = show_progress  # estimated progress bar for movie discs
+        self.disc_retries = 0
+        self.posters: dict[str, tuple[str, str] | None] = {}
+        self.menu_text = MENU_TEXT
         self.emu = EmulatorAPI(host)  # PS5SX2's settings page, for the PS2 game playing
 
         self.title_id: str | None = None
@@ -178,13 +190,18 @@ class PresenceClient:
                     current_id = (state.title_id, emu.serial or emu.title or "menu")
 
             if current_id != self.previous_id:
+                self.disc_retries = 0
                 if emu is not None:
                     self._show_emulator(state, emu)
+                elif state is not None and system_app(state.title_id):
+                    self._show_system(state, *system_app(state.title_id))
                 elif state is not None:
                     info = self.resolve_title(state.title_id)
-                    log.info("game started: %s (%s, elapsed %ss)",
+                    kind = app_kind(info.name) if info else "play"
+                    log.info("%s started: %s (%s, elapsed %ss)",
+                             "game" if kind == "play" else "app",
                              info.name if info else state.title_id, state.title_id, state.elapsed)
-                    self.desired = build_activity(state, info, self.console_image)
+                    self.desired = build_activity(state, info, self.console_image, kind)
                     self.title_id = state.title_id
                     self.title = info
                     self.started_at = self.desired["timestamps"]["start"]
@@ -196,11 +213,22 @@ class PresenceClient:
                         self.desired = build_menu_activity(int(time.time()), self.console_image)
                         self.started_at = self.desired["timestamps"]["start"]
                         self.in_menu = True
+                        self.menu_text = MENU_TEXT
                     else:
                         log.info("console idle, clearing presence")
                         self.desired = None
                 self.synced = False
                 self.previous_id = current_id
+
+            elif self.disc_retries and state is not None and state.title_id == DISC_PLAYER:
+                # The disc wasn't readable a moment ago; the drive may still be spinning up.
+                self._show_disc(state)
+                self.synced = False
+
+            # A movie that ran past its estimated end: drop the bar, keep the timer.
+            if self.desired and self.desired.get("timestamps", {}).get("end", 1 << 62) <= time.time():
+                self.desired = dict(self.desired, timestamps={"start": self.desired["timestamps"]["start"]})
+                self.synced = False
 
         except ConsoleUnreachable:
             if self.previous_id != "unreachable":
@@ -241,6 +269,62 @@ class PresenceClient:
                                 self.ipc.requested_path or "looked in the usual places")
                 self.discord_down = True
 
+    def _show_system(self, state: GameState, kind: str, text: str) -> None:
+        """One of the PS5's own apps: a menu-like screen, or something being watched."""
+        self._clear_game()
+        self.title_id = state.title_id
+        if kind == "menu":
+            if self.show_menu:
+                log.info("system app %s: %s", state.title_id, text)
+                since = int(time.time()) - state.elapsed
+                self.desired = build_menu_activity(since, self.console_image, text)
+                self.started_at = since
+                self.in_menu = True
+                self.menu_text = text
+            else:
+                self.desired = None
+        elif state.title_id == DISC_PLAYER:
+            self._show_disc(state)
+        else:
+            since = int(time.time()) - state.elapsed
+            self.title = TitleInfo(name=text, image_url=None)
+            self.desired = build_watch_activity(text, None, since, None, self.console_image)
+            self.started_at = since
+
+    def _show_disc(self, state: GameState) -> None:
+        """A movie or TV disc in the Blu-ray player."""
+        try:
+            disc = fetch_disc(self.host, self.port)
+        except ConsoleUnreachable:
+            disc = None
+        if disc is None or disc.kind == "NONE":
+            # Not readable yet, or a payload that predates the DISC command.
+            self.disc_retries = 0 if self.disc_retries >= DISC_RETRIES else self.disc_retries + 1
+        else:
+            self.disc_retries = 0
+        disc = disc or DiscInfo("NONE")
+
+        label = {"BD": "Blu-ray", "DVD": "DVD"}.get(disc.kind)
+        name, poster = None, None
+        if disc.name:
+            name = tidy_case(clean_disc_name(disc.name))
+            if name not in self.posters:
+                self.posters[name] = find_poster(name)
+            if self.posters[name]:
+                poster = self.posters[name][1]
+        since = int(time.time()) - state.elapsed
+        end = None
+        if self.show_progress and disc.duration and state.elapsed < disc.duration:
+            end = since + disc.duration
+        log.info("disc: %s %s (%s)", label or "unreadable", name or "(no title on the disc)",
+                 f"{disc.duration // 60} min" if disc.duration else "length unknown")
+        shown = name or label or "Blu-ray Disc Player"
+        self.desired = build_watch_activity(shown, poster, since, end, self.console_image, label)
+        self.title = TitleInfo(name=shown, image_url=poster)
+        self.title_id = state.title_id
+        self.started_at = since
+        self.in_menu = False
+
     def _show_emulator(self, state: GameState, emu: "ps5sx2.EmuState") -> None:
         # The clock restarts when the PS2 game changes inside PS5SX2; when PS5SX2
         # was only just noticed, it runs from when PS5SX2 started.
@@ -272,16 +356,16 @@ class PresenceClient:
 
 
 def build_activity(state: GameState, info: TitleInfo | None,
-                   console_image: str = CONSOLE_IMAGE) -> dict:
+                   console_image: str = CONSOLE_IMAGE, kind: str = "play") -> dict:
     """In a game: the game's name as the title, "Playing on PlayStation 5" under it.
 
     The member list reads "Playing <game>".
     """
     game = info.name if info else state.title_id
     activity = {
-        "type": 0,
+        "type": {"watch": WATCHING, "listen": LISTENING}.get(kind, PLAYING),
         "name": game,
-        "details": PLAYING_TEXT,
+        "details": {"watch": WATCHING_TEXT, "listen": LISTENING_TEXT}.get(kind, PLAYING_TEXT),
         # Tells Discord the activity is on a PS5. Experimental: only Discord's own
         # PlayStation integration is documented as using it.
         "platform": "ps5",
@@ -300,17 +384,44 @@ def build_activity(state: GameState, info: TitleInfo | None,
     return activity
 
 
-def build_menu_activity(since: int, console_image: str = CONSOLE_IMAGE) -> dict:
+def build_menu_activity(since: int, console_image: str = CONSOLE_IMAGE,
+                        text: str = MENU_TEXT) -> dict:
     """On the home screen: "Playing PlayStation 5 / Browsing the menu"."""
     activity = {
         "type": 0,
         "name": CONSOLE_NAME,
-        "details": MENU_TEXT,
+        "details": text,
         "status_display_type": SHOW_NAME,
         "timestamps": {"start": since},
         "assets": {"large_image": console_image, "large_text": CONSOLE_NAME},
     }
     log.debug("built menu activity: %s", activity)
+    return activity
+
+
+def build_watch_activity(name: str, poster: str | None, since: int, end: int | None,
+                         console_image: str = CONSOLE_IMAGE, label: str | None = None) -> dict:
+    """Watching something: "Watching <name>". With an end time, Discord draws a
+    progress bar."""
+    timestamps = {"start": since}
+    if end:
+        timestamps["end"] = end
+    activity = {
+        "type": WATCHING,
+        "name": name,
+        "details": WATCHING_TEXT,
+        "status_display_type": SHOW_NAME,
+        "timestamps": timestamps,
+        "assets": {"small_image": console_image, "small_text": CONSOLE_NAME},
+    }
+    if label:
+        activity["state"] = label
+    if poster:
+        activity["assets"]["large_image"] = poster
+        activity["assets"]["large_text"] = name
+    else:
+        activity["assets"] = {"large_image": console_image, "large_text": CONSOLE_NAME}
+    log.debug("built watch activity: %s", activity)
     return activity
 
 
@@ -396,6 +507,8 @@ def main():
                         help="SteamGridDB API key, for game artwork (or set SGDB_API_KEY)")
     parser.add_argument('--art', choices=ART_KINDS, default="logo",
                         help="Which SteamGridDB picture to show (default: %(default)s)")
+    parser.add_argument('--no-progress', action='store_true',
+                        help="No estimated progress bar for movie discs")
     parser.add_argument('--logo-url', default=None, metavar='URL',
                         help="Public address of the PlayStation logo to show (default: the "
                              "project's assets/ps-logo.png)")
@@ -411,7 +524,7 @@ def main():
 
     client = PresenceClient(args.ps5_ip, PAYLOAD_PORT, args.discord,
                             show_menu=not args.no_menu, sgdb_key=args.sgdb_key, art_kind=args.art,
-                            logo_url=args.logo_url)
+                            logo_url=args.logo_url, show_progress=not args.no_progress)
     try:
         while True:
             client.step()

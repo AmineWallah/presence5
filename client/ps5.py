@@ -61,6 +61,38 @@ def fetch_param(host: str, port: int = 8000) -> dict | None:
         raise ConsoleUnreachable from e
 
 
+@dataclass
+class DiscInfo:
+    kind: str                 # "BD", "DVD" or "NONE"
+    name: str | None = None   # from the Blu-ray's own metadata, if it has any
+    duration: int | None = None  # seconds, the longest playlist on the Blu-ray
+
+
+def fetch_disc(host: str, port: int = 8000) -> DiscInfo | None:
+    """Ask the payload what movie disc is in the drive.
+
+    None when the payload is older and doesn't know the command.
+    """
+    try:
+        with socket.create_connection((host, port), timeout=5) as sock:
+            sock.sendall(b"DISC\n")
+            data = sock.makefile("r", encoding="utf-8", errors="replace").read()
+    except OSError as e:
+        raise ConsoleUnreachable from e
+    info = None
+    for line in data.splitlines()[1:]:  # the first line is the usual state line
+        key, _, value = line.partition(" ")
+        value = value.strip()
+        if key == "TYPE":
+            info = DiscInfo(value or "NONE")
+        elif info and key == "NAME" and value:
+            info.name = value
+        elif info and key == "DURATION" and value.isdigit():
+            info.duration = int(value) or None
+    log.debug("DISC reply: %r -> %s", data, info)
+    return info
+
+
 if __name__ == "__main__":
     # Quick standalone check against the console.
     logging.basicConfig(level=logging.DEBUG)
