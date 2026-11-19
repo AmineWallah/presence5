@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 
 from discord_ipc import default_discord_path
 from artwork import KINDS as ART_KINDS
-from main import CONSOLE_IMAGE, MENU_TEXT, PAYLOAD_PORT, PresenceClient
+from main import MENU_TEXT, PAYLOAD_PORT, PresenceClient
 
 log = logging.getLogger(__name__)
 
@@ -43,7 +43,7 @@ class Worker(QThread):
     cover_loaded = Signal(str, bytes)  # image URL, image bytes (empty if it failed)
 
     def __init__(self, host: str, discord_path: str | None, interval: int,
-                 show_menu: bool, sgdb_key: str | None, art_kind: str):
+                 show_menu: bool, sgdb_key: str | None, art_kind: str, logo_url: str | None):
         super().__init__()
         self.host = host
         self.discord_path = discord_path
@@ -51,18 +51,19 @@ class Worker(QThread):
         self.show_menu = show_menu
         self.sgdb_key = sgdb_key
         self.art_kind = art_kind
+        self.logo_url = logo_url
 
     def run(self) -> None:
         client = PresenceClient(self.host, PAYLOAD_PORT, self.discord_path,
                                 show_menu=self.show_menu, sgdb_key=self.sgdb_key,
-                                art_kind=self.art_kind)
+                                art_kind=self.art_kind, logo_url=self.logo_url)
         last_image_url = None
         try:
             while not self.isInterruptionRequested():
                 client.step()
 
                 if client.in_menu:
-                    image_url = CONSOLE_IMAGE
+                    image_url = client.console_image
                 else:
                     image_url = client.title.image_url if client.title else None
                 self.updated.emit(Snapshot(
@@ -170,12 +171,19 @@ class MainWindow(QWidget):
         self.art_input.setToolTip("Which SteamGridDB picture to show. Icons and covers are "
                                   "square, so they fill Discord's image box best.")
 
+        self.logo_input = QLineEdit(self.settings.value("logo_url", "", str))
+        self.logo_input.setPlaceholderText("Automatic (the project's PlayStation logo)")
+        self.logo_input.setToolTip(
+            "Public web address of the PlayStation logo Discord shows. Discord can't load "
+            "files from your PC, so the image has to be online (e.g. your GitHub fork).")
+
         form = QFormLayout()
         form.addRow("PS5 IP address", self.ip_input)
         form.addRow("Discord path", self.discord_input)
         form.addRow("Refresh every", self.interval_input)
         form.addRow("Artwork key", self.sgdb_input)
         form.addRow("Artwork type", self.art_input)
+        form.addRow("Console logo", self.logo_input)
         form.addRow("", self.menu_input)
 
         self.error_label = QLabel()
@@ -325,6 +333,11 @@ class MainWindow(QWidget):
         show_menu = self.menu_input.isChecked()
         sgdb_key = self.sgdb_input.text().strip() or None
         art_kind = self.art_input.currentData()
+        logo_url = self.logo_input.text().strip() or None
+        if logo_url and not logo_url.startswith(("https://", "http://")):
+            self.show_error("The console logo must be a web address (https://…).")
+            self.logo_input.setFocus()
+            return
 
         self.settings.setValue("ps5_ip", host)
         self.settings.setValue("discord_path", self.discord_input.text().strip())
@@ -332,6 +345,7 @@ class MainWindow(QWidget):
         self.settings.setValue("show_menu", show_menu)
         self.settings.setValue("sgdb_key", sgdb_key or "")
         self.settings.setValue("art_kind", art_kind)
+        self.settings.setValue("logo_url", logo_url or "")
 
         self.error_label.hide()
         self.set_inputs_enabled(False)
@@ -339,7 +353,7 @@ class MainWindow(QWidget):
         self.set_status(self.console_status, GREY, "Console: connecting…")
         self.set_status(self.discord_status, GREY, "Discord: connecting…")
 
-        self.worker = Worker(host, discord_path, interval, show_menu, sgdb_key, art_kind)
+        self.worker = Worker(host, discord_path, interval, show_menu, sgdb_key, art_kind, logo_url)
         self.worker.updated.connect(self.on_updated)
         self.worker.cover_loaded.connect(self.on_cover_loaded)
         self.worker.finished.connect(self.on_worker_finished)
@@ -473,7 +487,7 @@ class MainWindow(QWidget):
 
     def set_inputs_enabled(self, enabled: bool) -> None:
         for widget in (self.ip_input, self.discord_input, self.interval_input,
-                       self.menu_input, self.sgdb_input, self.art_input):
+                       self.menu_input, self.sgdb_input, self.art_input, self.logo_input):
             widget.setEnabled(enabled)
 
     @staticmethod

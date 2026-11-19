@@ -2,9 +2,14 @@ from ps5 import fetch_state, GameState, ConsoleUnreachable, fetch_param
 from titles import TitleInfo, title_from_param, lookup_ps4_title, store_image_for
 from discord_games import GameList
 from artwork import find_artwork, ArtworkError, KINDS as ART_KINDS
+from homebrew import homebrew_icon
+import ps5sx2
+from ps5sx2 import EmulatorAPI, is_ps5sx2
 from discord_ipc import DiscordIPC, DiscordUnavailable, APP_ID, default_discord_path
 import os
 import time
+import urllib.error
+import urllib.request
 import logging
 import argparse
 import ipaddress
@@ -16,8 +21,17 @@ PAYLOAD_PORT = 8000  # Fixed in the PS5 payload
 CONSOLE_NAME = "PlayStation 5"
 # The line under the game's name while playing.
 PLAYING_TEXT = "Playing on PlayStation 5"
-# PlayStation logo from the dashboard-icons collection (Apache 2.0), served by jsDelivr.
-CONSOLE_IMAGE = "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/playstation.png"
+# The PlayStation logo Discord shows. Discord can only show pictures from a public
+# web address, so the logo in assets/ps-logo.png has to be online somewhere. The
+# first of these that loads is used; --logo-url (or the GUI's "Console logo")
+# goes in front.
+CONSOLE_IMAGES = [
+    "https://raw.githubusercontent.com/AmineWallah/presence5/main/assets/ps-logo.png",
+    "https://raw.githubusercontent.com/sxope3/presence5/main/assets/ps-logo.png",
+    # Last resort, always online: dashboard-icons (Apache 2.0).
+    "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/playstation.png",
+]
+CONSOLE_IMAGE = CONSOLE_IMAGES[-1]
 MENU_TEXT = "Browsing the menu"
 
 # Discord's status_display_type: which line the member list shows after "Playing".
@@ -26,9 +40,30 @@ SHOW_NAME, SHOW_STATE, SHOW_DETAILS = 0, 1, 2
 _UNSET = object()  # "nothing polled yet", so the first answer always counts as a change
 
 
+def image_online(url: str) -> bool:
+    try:
+        req = urllib.request.Request(url, method="HEAD")
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            return resp.headers.get_content_maintype() == "image"
+    except (urllib.error.URLError, OSError, ValueError):
+        return False
+
+
+def pick_console_image(custom: str | None = None) -> str:
+    """The first console logo address that serves an image."""
+    candidates = ([custom] if custom else []) + CONSOLE_IMAGES
+    for url in candidates[:-1]:
+        if image_online(url):
+            log.info("console logo: %s", url)
+            return url
+        log.info("console logo not found at %s", url)
+    return candidates[-1]
+
+
 class PresenceClient:
     def __init__(self, host: str, port: int, discord_path: str | None = None,
-                 show_menu: bool = True, sgdb_key: str | None = None, art_kind: str = "logo"):
+                 show_menu: bool = True, sgdb_key: str | None = None, art_kind: str = "logo",
+                 logo_url: str | None = None):
         self.host = host
         self.port = port
         self.show_menu = show_menu
@@ -43,6 +78,8 @@ class PresenceClient:
         self.games = GameList()  # Discord's own game list, for icons
         self.platform_ok = True   # set False once Discord refuses the "platform" field
         self.art_warning: str | None = None  # last SteamGridDB problem, for the GUI
+        self.console_image = pick_console_image(logo_url or None)
+        self.emu = EmulatorAPI(host)  # PS5SX2's settings page, for the PS2 game playing
 
         self.title_id: str | None = None
         self.title: TitleInfo | None = None
@@ -81,11 +118,22 @@ class PresenceClient:
         # Artwork, by the name found above. The first source with a picture wins.
         if info is not None:
             art, art_source = None, None
-            # a. Discord's own game list: the icon Discord shows for the game on PC.
-            art = self.games.icon_url(info.name)
-            if art:
-                art_source = "Discord"
-            # b. SteamGridDB, when a key is set.
+            emulator = is_ps5sx2(title_id)
+            # a. Homebrew: the community catalog's icon, by title ID.
+            if emulator:
+                art, art_source = ps5sx2.ICON_URL, "PS5SX2"
+            else:
+                listed = homebrew_icon(title_id)
+                if listed:
+                    art, art_source = listed[1], "homebrew catalog"
+            # b. Discord's own game list: the icon Discord shows for the game on PC.
+            #    Not for PS5SX2's tiles: they're named after PS2 games, and the name
+            #    "God of War" would find the 2018 game.
+            if not art:
+                art = self.games.icon_url(info.name)
+                if art:
+                    art_source = "Discord"
+            # c. SteamGridDB, when a key is set.
             if not art and self.sgdb_key:
                 try:
                     art = find_artwork(info.name, self.sgdb_key, self.art_kind)
@@ -95,7 +143,7 @@ class PresenceClient:
                     self.art_warning = str(e)
                 if art:
                     art_source = f"SteamGridDB {self.art_kind}"
-            # c. The PlayStation Store cover (PS5) or the metadata service's icon (PS4).
+            # d. The PlayStation Store cover (PS5) or the metadata service's icon (PS4).
             if not art:
                 art = store_image_for(param) if param is not None else info.image_url
                 art_source = "store" if art else None
@@ -115,13 +163,21 @@ class PresenceClient:
         try:
             state = fetch_state(self.host, self.port)
             current_id = state.title_id if state else None
+            emu = None
+            if state is not None and is_ps5sx2(state.title_id):
+                # Inside PS5SX2 the PS2 game can change without the title ID changing.
+                emu = self.emu.state()
+                if emu is not None:
+                    current_id = (state.title_id, emu.serial or emu.title or "menu")
 
             if current_id != self.previous_id:
-                if state is not None:
+                if emu is not None:
+                    self._show_emulator(state, emu)
+                elif state is not None:
                     info = self.resolve_title(state.title_id)
                     log.info("game started: %s (%s, elapsed %ss)",
                              info.name if info else state.title_id, state.title_id, state.elapsed)
-                    self.desired = build_activity(state, info)
+                    self.desired = build_activity(state, info, self.console_image)
                     self.title_id = state.title_id
                     self.title = info
                     self.started_at = self.desired["timestamps"]["start"]
@@ -130,7 +186,7 @@ class PresenceClient:
                     self._clear_game()
                     if self.show_menu:
                         log.info("console on the home screen")
-                        self.desired = build_menu_activity(int(time.time()))
+                        self.desired = build_menu_activity(int(time.time()), self.console_image)
                         self.started_at = self.desired["timestamps"]["start"]
                         self.in_menu = True
                     else:
@@ -178,6 +234,26 @@ class PresenceClient:
                                 self.ipc.requested_path or "looked in the usual places")
                 self.discord_down = True
 
+    def _show_emulator(self, state: GameState, emu: "ps5sx2.EmuState") -> None:
+        # The clock restarts when the PS2 game changes inside PS5SX2; when PS5SX2
+        # was only just noticed, it runs from when PS5SX2 started.
+        prev = self.previous_id
+        was_emulator = (isinstance(prev, tuple) and is_ps5sx2(prev[0])) or \
+            (isinstance(prev, str) and is_ps5sx2(prev))
+        since = int(time.time()) - (0 if was_emulator else state.elapsed)
+        if emu.in_game:
+            cover = self.emu.cover_url(emu.serial)
+            log.info("PS2 game: %s (%s)", emu.title, emu.serial or "no serial")
+            self.desired = build_ps2_activity(emu.title, cover, since, self.console_image)
+            self.title = TitleInfo(name=emu.title, image_url=cover or ps5sx2.ICON_URL)
+        else:
+            log.info("in PS5SX2's menu")
+            self.desired = build_emulator_menu_activity(since, self.console_image)
+            self.title = TitleInfo(name=ps5sx2.APP_NAME, image_url=ps5sx2.ICON_URL)
+        self.title_id = emu.serial or state.title_id
+        self.started_at = since
+        self.in_menu = False
+
     def _clear_game(self) -> None:
         self.title_id = None
         self.title = None
@@ -188,7 +264,8 @@ class PresenceClient:
         self.ipc.close()
 
 
-def build_activity(state: GameState, info: TitleInfo | None) -> dict:
+def build_activity(state: GameState, info: TitleInfo | None,
+                   console_image: str = CONSOLE_IMAGE) -> dict:
     """In a game: the game's name as the title, "Playing on PlayStation 5" under it.
 
     The member list reads "Playing <game>".
@@ -203,20 +280,20 @@ def build_activity(state: GameState, info: TitleInfo | None) -> dict:
         "platform": "ps5",
         "status_display_type": SHOW_NAME,
         "timestamps": {"start": int(time.time()) - state.elapsed},
-        "assets": {"small_image": CONSOLE_IMAGE, "small_text": CONSOLE_NAME},
+        "assets": {"small_image": console_image, "small_text": CONSOLE_NAME},
     }
     if info and info.image_url:
         activity["assets"]["large_image"] = info.image_url
         activity["assets"]["large_text"] = game
     else:
         # No artwork: put the console logo in the big slot instead.
-        activity["assets"] = {"large_image": CONSOLE_IMAGE, "large_text": CONSOLE_NAME}
+        activity["assets"] = {"large_image": console_image, "large_text": CONSOLE_NAME}
 
     log.debug("built activity: %s", activity)
     return activity
 
 
-def build_menu_activity(since: int) -> dict:
+def build_menu_activity(since: int, console_image: str = CONSOLE_IMAGE) -> dict:
     """On the home screen: "Playing PlayStation 5 / Browsing the menu"."""
     activity = {
         "type": 0,
@@ -224,9 +301,51 @@ def build_menu_activity(since: int) -> dict:
         "details": MENU_TEXT,
         "status_display_type": SHOW_NAME,
         "timestamps": {"start": since},
-        "assets": {"large_image": CONSOLE_IMAGE, "large_text": CONSOLE_NAME},
+        "assets": {"large_image": console_image, "large_text": CONSOLE_NAME},
     }
     log.debug("built menu activity: %s", activity)
+    return activity
+
+
+def build_ps2_activity(title: str, cover: str | None, since: int,
+                       console_image: str = CONSOLE_IMAGE) -> dict:
+    """A PS2 game in PS5SX2: the game's name, its PS2 cover, PS5SX2 in the corner."""
+    activity = {
+        "type": 0,
+        "name": title,
+        "details": PLAYING_TEXT,
+        "state": "PS2 \u00b7 PS5SX2",
+        "platform": "ps5",
+        "status_display_type": SHOW_NAME,
+        "timestamps": {"start": since},
+        "assets": {
+            "large_image": cover or ps5sx2.ICON_URL,
+            "large_text": title,
+            "small_image": ps5sx2.ICON_URL if cover else console_image,
+            "small_text": ps5sx2.APP_NAME if cover else CONSOLE_NAME,
+        },
+    }
+    log.debug("built PS2 activity: %s", activity)
+    return activity
+
+
+def build_emulator_menu_activity(since: int, console_image: str = CONSOLE_IMAGE) -> dict:
+    """PS5SX2 open, no game started yet."""
+    activity = {
+        "type": 0,
+        "name": ps5sx2.APP_NAME,
+        "details": ps5sx2.MENU_TEXT,
+        "platform": "ps5",
+        "status_display_type": SHOW_NAME,
+        "timestamps": {"start": since},
+        "assets": {
+            "large_image": ps5sx2.ICON_URL,
+            "large_text": ps5sx2.APP_NAME,
+            "small_image": console_image,
+            "small_text": CONSOLE_NAME,
+        },
+    }
+    log.debug("built PS5SX2 menu activity: %s", activity)
     return activity
 
 
@@ -270,6 +389,9 @@ def main():
                         help="SteamGridDB API key, for game artwork (or set SGDB_API_KEY)")
     parser.add_argument('--art', choices=ART_KINDS, default="logo",
                         help="Which SteamGridDB picture to show (default: %(default)s)")
+    parser.add_argument('--logo-url', default=None, metavar='URL',
+                        help="Public address of the PlayStation logo to show (default: the "
+                             "project's assets/ps-logo.png)")
     parser.add_argument('--verbose', '-v', action='store_true', help="Enable verbose logging")
 
     args = parser.parse_args()
@@ -281,7 +403,8 @@ def main():
     )
 
     client = PresenceClient(args.ps5_ip, PAYLOAD_PORT, args.discord,
-                            show_menu=not args.no_menu, sgdb_key=args.sgdb_key, art_kind=args.art)
+                            show_menu=not args.no_menu, sgdb_key=args.sgdb_key, art_kind=args.art,
+                            logo_url=args.logo_url)
     try:
         while True:
             client.step()

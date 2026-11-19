@@ -70,6 +70,7 @@ The other settings are optional:
 | --- | --- |
 | Artwork key | A [SteamGridDB](https://www.steamgriddb.com) API key, for game logos and icons. See [Game artwork](#game-artwork). |
 | Artwork type | Which SteamGridDB picture to show: **Logo**, **Icon** or **Cover**. |
+| Console logo | Public web address of the PlayStation logo to show. Leave empty for the project's own (see [The PlayStation logo](#the-playstation-logo)). |
 | Show "Browsing the menu" | When ticked, Discord shows *Playing PlayStation 5 / Browsing the menu* while you are on the home screen. Untick it to show nothing there. |
 
 Closing the window sends the client to the system tray, where it keeps running. Click the tray
@@ -93,6 +94,7 @@ presence5-cli.exe <PS5_IP>
 | `--no-menu` | Show nothing on Discord while the console is on the home screen. |
 | `--sgdb-key KEY` | SteamGridDB API key for game artwork. Can also be set with the `SGDB_API_KEY` environment variable. |
 | `--art {logo,icon,cover}` | Which SteamGridDB picture to show. Default: `logo`. |
+| `--logo-url URL` | Public web address of the PlayStation logo to show. |
 | `-v`, `--verbose` | Print debug output. Useful when reporting an issue. |
 
 Press Ctrl+C to stop it.
@@ -138,6 +140,8 @@ on Windows and the Linux ones on Linux.
 | Console state | Discord card | Member list |
 | --- | --- | --- |
 | In a game | The game's name, *Playing on PlayStation 5* under it, the game's artwork with a small PlayStation logo, and the time played | Playing *game name* |
+| In a PS2 game in PS5SX2 | The PS2 game's name, *Playing on PlayStation 5*, *PS2 · PS5SX2*, the PS2 cover with a small PS5SX2 icon | Playing *game name* |
+| In PS5SX2's menu | **PS5SX2**, *Browsing the PS2 library*, the PS5SX2 icon | Playing PS5SX2 |
 | On the home screen | **PlayStation 5**, *Browsing the menu*, the PlayStation logo, and the time since you left your last game | Playing PlayStation 5 |
 | Off, or the payload is not running | Nothing | Nothing |
 
@@ -146,15 +150,17 @@ already on the home screen, it counts from then.
 
 ## Game artwork
 
-The client looks for a picture of the game in this order, by the game's name:
+The client looks for a picture of the game in this order:
 
-1. **Discord's own game list.** Discord keeps a public list of the games it recognises, each with
+1. **Homebrew catalog**, by title ID. Homebrew listed in the
+   [PS5 homebrew catalog](https://github.com/darkxex/ps5-homebrew-catalog) gets its own icon.
+2. **Discord's own game list**, by name. Discord keeps a public list of the games it recognises, each with
    an icon, and this is the picture it shows for the game on PC. Edition words such as "Special
    Edition" or "Director's Cut" are ignored if the full name finds nothing, so a PlayStation edition
    still finds the PC game. If Discord's copy of the list can't be read, the client uses
    [dgdb](https://github.com/teyd/dgdb), a daily mirror of it.
-2. **SteamGridDB**, if you've set a key (see below).
-3. **The PlayStation Store cover**, as described under [How the titles are resolved](#how-the-titles-are-resolved).
+3. **SteamGridDB**, if you've set a key (see below).
+4. **The PlayStation Store cover**, as described under [How the titles are resolved](#how-the-titles-are-resolved).
 
 If none of them has a picture, the PlayStation logo is shown instead.
 
@@ -168,6 +174,34 @@ so.
 
 Discord shows the large image in a square, so **Icon** and **Cover** fill it best. Logos are usually
 wide; if Discord crops yours badly, switch to Icon.
+
+## PS2 games in PS5SX2
+
+[PS5SX2](https://github.com/Swordpdf/PS5SX2) runs every PS2 game under its own title ID (or one of
+its home-screen tiles), so the console alone can only say "PS5SX2 is running". While PS5SX2 is open,
+the client also asks PS5SX2's settings page (`http://<PS5_IP>:8844/api/state`) which PS2 game is
+playing. That gives the game's name and serial, and the serial finds the game's cover in the
+[xlenore PS2 cover set](https://github.com/xlenore/ps2-covers), the same one PCSX2 uses. Starting a
+different game inside PS5SX2 updates Discord and restarts the timer.
+
+PS2 games are never matched by name against Discord's list, so *God of War* (2005) can't turn into
+the 2018 game.
+
+The settings page is on unless you've turned it off with PS5SX2's `nowebui` flag. Without it, the
+client shows the name of the tile you started (or PS5SX2) with PS5SX2's icon.
+
+## The PlayStation logo
+
+Discord can only show pictures it can download from the internet, not files on your PC. The logo is
+in this repository as [`assets/ps-logo.png`](assets/ps-logo.png), and the client uses the first of
+these that is online:
+
+1. The address in the **Console logo** setting (or `--logo-url`), if you set one.
+2. `assets/ps-logo.png` in this repository on GitHub.
+3. The PlayStation logo from [dashboard-icons](https://github.com/homarr-labs/dashboard-icons).
+
+To use your own picture, upload it anywhere that gives a direct image link (a GitHub repository's
+"raw" link works) and put that link in the setting.
 
 ## How the titles are resolved
 
@@ -199,7 +233,12 @@ them.
 - [PS5 Payload Manager](https://github.com/itsPLK/ps5-payload-manager) by itsPLK.
 - [SteamGridDB](https://www.steamgriddb.com) for game artwork.
 - [dgdb](https://github.com/teyd/dgdb) by teyd, a daily mirror of Discord's game list.
-- PlayStation logo from [dashboard-icons](https://github.com/homarr-labs/dashboard-icons)
+- [PS5SX2](https://github.com/Swordpdf/PS5SX2) by Sword, whose settings page says which PS2 game
+  is playing.
+- [ps2-covers](https://github.com/xlenore/ps2-covers) by xlenore, for PS2 covers.
+- [ps5-homebrew-catalog](https://github.com/darkxex/ps5-homebrew-catalog) by darkxex, for homebrew
+  icons.
+- Fallback PlayStation logo from [dashboard-icons](https://github.com/homarr-labs/dashboard-icons)
   (Apache 2.0).
 
 ## License
