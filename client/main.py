@@ -3,9 +3,12 @@ from titles import TitleInfo, title_from_param, lookup_ps4_title, store_image_fo
 from discord_games import GameList
 from artwork import find_artwork, ArtworkError, KINDS as ART_KINDS
 from homebrew import homebrew_icon
-from media import DISC_PLAYER, system_app, app_kind, find_poster, title_of_disc
+from media import (DISC_PLAYER, system_app, app_kind, find_poster, title_of_disc,
+                   wikipedia_game_cover)
 import ps5sx2
 from ps5sx2 import EmulatorAPI, is_ps5sx2
+import eden
+from eden import fetch_eden, is_eden
 from discord_ipc import DiscordIPC, DiscordUnavailable, APP_ID, default_discord_path
 import os
 import time
@@ -105,6 +108,8 @@ class PresenceClient:
         self.started_at: int | None = None  # Unix time the game (or menu) started
         self.in_menu = False
         self.misses = 0  # checks in a row the console didn't answer
+        self.eden_covers: dict[str, tuple[str | None, str]] = {}
+        self.eden_warned = False
 
     @property
     def console_reachable(self) -> bool:
@@ -149,6 +154,8 @@ class PresenceClient:
             # a. Homebrew: the community catalog's icon, by title ID.
             if emulator:
                 art, art_source = ps5sx2.ICON_URL, "PS5SX2"
+            elif is_eden(title_id):
+                art, art_source = eden.ICON_URL, eden.APP_NAME
             else:
                 listed = homebrew_icon(title_id)
                 if listed:
@@ -199,11 +206,23 @@ class PresenceClient:
                 emu = self.emu.state()
                 if emu is not None:
                     current_id = (state.title_id, emu.serial or emu.title or "menu")
+            eden_state = None
+            if state is not None and is_eden(state.title_id):
+                # The same for ProsperoEden; the payload reads what it is doing.
+                eden_state = fetch_eden(self.host, self.port)
+                if eden_state is not None:
+                    current_id = (state.title_id, eden_state.file if eden_state.in_game else "menu")
+                elif not self.eden_warned:
+                    log.warning("the payload can't tell what ProsperoEden is playing: send this "
+                                "version's presence.elf to the console")
+                    self.eden_warned = True
 
             if current_id != self.previous_id:
                 self.disc_retries = 0
                 if emu is not None:
                     self._show_emulator(state, emu)
+                elif eden_state is not None:
+                    self._show_eden(state, eden_state)
                 elif state is not None and system_app(state.title_id):
                     self._show_system(state, *system_app(state.title_id))
                 elif state is not None:
@@ -363,6 +382,58 @@ class PresenceClient:
         self.started_at = since
         self.in_menu = False
 
+    def _eden_cover(self, st: "eden.EdenState") -> tuple[str | None, str]:
+        """(cover URL, where it came from) for a game running in ProsperoEden."""
+        if st.file in self.eden_covers:
+            return self.eden_covers[st.file]
+        art, source = None, "nowhere"
+        if st.program_id:  # the game's own icon, by its program ID
+            url = eden.ICON_BY_ID.format(program_id=st.program_id)
+            if image_online(url):
+                art, source = url, "its program ID"
+        if not art:
+            art = self.games.icon_url(st.title)
+            source = "Discord" if art else source
+        if not art and self.sgdb_key:
+            try:
+                art = find_artwork(st.title, self.sgdb_key, self.art_kind)
+                self.art_warning = None
+            except ArtworkError as e:
+                self.art_warning = str(e)
+            source = f"SteamGridDB {self.art_kind}" if art else source
+        if not art:
+            try:
+                art = wikipedia_game_cover(st.title)
+            except Exception as e:
+                log.debug("Wikipedia cover lookup failed: %r", e)
+            source = "Wikipedia" if art else source
+        self.eden_covers[st.file] = (art, source)
+        return art, source
+
+    def _show_eden(self, state: GameState, st: "eden.EdenState") -> None:
+        now = int(time.time())
+        prev = self.previous_id
+        was_eden = (isinstance(prev, tuple) and is_eden(prev[0])) or prev == eden.TITLE_ID
+        if st.in_game:
+            cover, source = self._eden_cover(st)
+            # The game started when ProsperoEden saved it as the last game.
+            since = now - st.age if st.age is not None and st.age <= state.elapsed + 5 else \
+                now - (0 if was_eden else state.elapsed)
+            log.info("ProsperoEden game: %s (%s), artwork from %s", st.title,
+                     st.program_id or "no program ID in the file name", source)
+            self.desired = build_emulated_activity(st.title, cover, since, self.console_image,
+                                                   eden.APP_NAME, eden.ICON_URL)
+            self.title = TitleInfo(name=st.title, image_url=cover or eden.ICON_URL)
+        else:
+            since = now - (0 if was_eden else state.elapsed)
+            log.info("in ProsperoEden's library")
+            self.desired = build_emulator_menu_activity(since, self.console_image, eden.APP_NAME,
+                                                        eden.MENU_TEXT, eden.ICON_URL)
+            self.title = TitleInfo(name=eden.APP_NAME, image_url=eden.ICON_URL)
+        self.title_id = st.program_id or state.title_id
+        self.started_at = since
+        self.in_menu = False
+
     def _clear_game(self) -> None:
         self.title_id = None
         self.title = None
@@ -440,45 +511,55 @@ def build_watch_activity(name: str, poster: str | None, since: int,
     return activity
 
 
-def build_ps2_activity(title: str, cover: str | None, since: int,
-                       console_image: str = CONSOLE_IMAGE) -> dict:
-    """A PS2 game in PS5SX2: the game's name, its PS2 cover, PS5SX2 in the corner."""
+def build_emulated_activity(title: str, cover: str | None, since: int, console_image: str,
+                            app_name: str, app_icon: str, label: str | None = None) -> dict:
+    """A game running in an emulator: the game's name and cover, with the
+    emulator's icon in the corner."""
     activity = {
         "type": 0,
         "name": title,
         "details": PLAYING_TEXT,
-        "state": "PS2 \u00b7 PS5SX2",
+        "state": label or app_name,
         "platform": "ps5",
         "status_display_type": SHOW_NAME,
         "timestamps": {"start": since},
         "assets": {
-            "large_image": cover or ps5sx2.ICON_URL,
+            "large_image": cover or app_icon,
             "large_text": title,
-            "small_image": ps5sx2.ICON_URL if cover else console_image,
-            "small_text": ps5sx2.APP_NAME if cover else CONSOLE_NAME,
+            "small_image": app_icon if cover else console_image,
+            "small_text": app_name if cover else CONSOLE_NAME,
         },
     }
-    log.debug("built PS2 activity: %s", activity)
+    log.debug("built emulated activity: %s", activity)
     return activity
 
 
-def build_emulator_menu_activity(since: int, console_image: str = CONSOLE_IMAGE) -> dict:
-    """PS5SX2 open, no game started yet."""
+def build_ps2_activity(title: str, cover: str | None, since: int,
+                       console_image: str = CONSOLE_IMAGE) -> dict:
+    """A PS2 game in PS5SX2: the game's name, its PS2 cover, PS5SX2 in the corner."""
+    return build_emulated_activity(title, cover, since, console_image, ps5sx2.APP_NAME,
+                                   ps5sx2.ICON_URL, "PS2 \u00b7 PS5SX2")
+
+
+def build_emulator_menu_activity(since: int, console_image: str = CONSOLE_IMAGE,
+                                 app_name: str = ps5sx2.APP_NAME, text: str = ps5sx2.MENU_TEXT,
+                                 app_icon: str = ps5sx2.ICON_URL) -> dict:
+    """An emulator open, no game started yet."""
     activity = {
         "type": 0,
-        "name": ps5sx2.APP_NAME,
-        "details": ps5sx2.MENU_TEXT,
+        "name": app_name,
+        "details": text,
         "platform": "ps5",
         "status_display_type": SHOW_NAME,
         "timestamps": {"start": since},
         "assets": {
-            "large_image": ps5sx2.ICON_URL,
-            "large_text": ps5sx2.APP_NAME,
+            "large_image": app_icon,
+            "large_text": app_name,
             "small_image": console_image,
             "small_text": CONSOLE_NAME,
         },
     }
-    log.debug("built PS5SX2 menu activity: %s", activity)
+    log.debug("built emulator menu activity: %s", activity)
     return activity
 
 

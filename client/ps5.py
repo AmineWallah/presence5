@@ -99,6 +99,17 @@ def fetch_disc(host: str, port: int = 8000, debug: bool = False) -> DiscInfo | N
     return info
 
 
+def fetch_raw(host: str, command: str, port: int = 8000, timeout: float = 5) -> str:
+    """Send one command to the payload and return everything it answers."""
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as sock:
+            sock.settimeout(timeout)
+            sock.sendall(command.encode() + b"\n")
+            return sock.makefile("r", encoding="utf-8", errors="replace").read()
+    except OSError as e:
+        raise ConsoleUnreachable from e
+
+
 if __name__ == "__main__":
     # Quick standalone check against the console.
     logging.basicConfig(level=logging.DEBUG)

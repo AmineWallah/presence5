@@ -143,6 +143,8 @@ on Windows and the Linux ones on Linux.
 | --- | --- | --- |
 | In a game | The game's name, *Playing on PlayStation 5* under it, the game's artwork with a small PlayStation logo, and the time played | Playing *game name* |
 | In a PS2 game in PS5SX2 | The PS2 game's name, *Playing on PlayStation 5*, *PS2 · PS5SX2*, the PS2 cover with a small PS5SX2 icon | Playing *game name* |
+| In a game in ProsperoEden | The game's name, *Playing on PlayStation 5*, *ProsperoEden*, the game's cover with a small ProsperoEden icon | Playing *game name* |
+| In ProsperoEden's library | **ProsperoEden**, *Browsing the library*, the ProsperoEden icon | Playing ProsperoEden |
 | In PS5SX2's menu | **PS5SX2**, *Browsing the PS2 library*, the PS5SX2 icon | Playing PS5SX2 |
 | Watching a Blu-ray | **Watching** the movie or show, its poster, the season and disc for series, *Blu-ray* or *4K Ultra HD*, and the time since the disc started | Watching *title* |
 | In a streaming app (Netflix, YouTube, Crunchyroll…) | **Watching** the app's name and its icon | Watching *app name* |
@@ -179,6 +181,25 @@ so.
 
 Discord shows the large image in a square, so **Icon** and **Cover** fill it best. Logos are usually
 wide; if Discord crops yours badly, switch to Icon.
+
+## Games in ProsperoEden
+
+[ProsperoEden](https://github.com/cualquiercosa327/ProsperoEden) also runs every game under its
+own title ID (`PPSA99008`), and it has no network API. The payload reads two of the files
+ProsperoEden writes itself (its `EDEN` command):
+
+- `logs/stderr.log`, its session log. A "Game loaded" line means a game is running, a
+  "shutdown" line means it is back in the library. Only what was added since the last check is
+  read.
+- `config/prosperoeden.json`, where it saves the file name of the game it last started.
+
+The game's name is the file name without its tags: `Sample Quest [0100ABCD12345000][v0].nsp`
+shows as *Sample Quest*. The cover is looked for by the program ID in the file name, then in
+Discord's game list, SteamGridDB (with a key) and the game's Wikipedia article; without one the
+ProsperoEden icon is shown. The timer starts when the game was started.
+
+This needs the payload from this version, and ProsperoEden's data in its usual place
+(`/data/prosperoeden`). Name your files after the game for the right title on Discord.
 
 ## When the connection drops
 
@@ -303,6 +324,8 @@ them.
 - [dgdb](https://github.com/teyd/dgdb) by teyd, a daily mirror of Discord's game list.
 - [PS5SX2](https://github.com/Swordpdf/PS5SX2) by Sword, whose settings page says which PS2 game
   is playing.
+- [ProsperoEden](https://github.com/cualquiercosa327/ProsperoEden) by BlackBearReloaded, whose
+  log and settings say which game is running.
 - [ps2-covers](https://github.com/xlenore/ps2-covers) by xlenore, for PS2 covers.
 - [ps5-homebrew-catalog](https://github.com/darkxex/ps5-homebrew-catalog) by darkxex, for homebrew
   icons.

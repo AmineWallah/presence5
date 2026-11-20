@@ -15,6 +15,7 @@
 #include <sys/stat.h>
 
 #include "disc.h"
+#include "eden.h"
 
 typedef struct notify_request {
     char useless1[45];
@@ -240,6 +241,10 @@ int main(void) {
                         fclose(f);
                     }
 
+                } else if (strncmp(cmd, "EDEN", 4) == 0) {
+                    static char out[1024];
+                    eden_info(out, sizeof(out));
+                    send(client, out, strlen(out), MSG_NOSIGNAL);
                 } else if (strncmp(cmd, "DISCDEBUG", 9) == 0) {
                     send_disc_info(client, true);
                 } else if (strncmp(cmd, "DISC", 4) == 0) {

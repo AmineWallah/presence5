@@ -647,6 +647,16 @@ def wikipedia_poster(title: DiscTitle) -> Poster | None:
     return None
 
 
+def wikipedia_game_cover(name: str) -> str | None:
+    """The cover from a video game's Wikipedia article, for games no other
+    source has artwork for."""
+    pages = [p for p in _wiki_search(f"{name} video game")
+             if p.get("thumbnail", {}).get("source")
+             and re.search(r"\bgame\b", p.get("description", "") + " " + p.get("title", ""), re.I)]
+    best = best_match(pages, lambda p: (_wiki_bare(p.get("title", "")),), name, least=3)
+    return best["thumbnail"]["source"] if best else None
+
+
 # --- Putting them together -----------------------------------------------------------
 #
 # The disc's name is first pinned to one film or show (Cinemeta gives its
