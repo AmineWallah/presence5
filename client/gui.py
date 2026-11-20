@@ -177,7 +177,7 @@ class MainWindow(QWidget):
         self.exploit_input.lineEdit().setPlaceholderText("None (type or pick one)")
         self.exploit_input.setToolTip(
             "The exploit you jailbroke with. It can't be detected: every exploit leaves the same "
-            "payload loader running. etaHEN and onionHEN are detected by themselves.")
+            "payload loader running. etaHEN, onionHEN and kstuff are detected by themselves.")
         self.sysinfo_input.toggled.connect(self.exploit_input.setEnabled)
         self.exploit_input.setEnabled(self.sysinfo_input.isChecked())
 

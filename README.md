@@ -223,6 +223,7 @@ homebrew enabler is running, recognised by the names of the processes each one l
 | --- | --- |
 | [etaHEN](https://github.com/etaHEN/etaHEN) | `etaHEN Utility Daemon`, `etaHEN Critical services` |
 | [onionHEN](https://github.com/aydencharles/onionHEN) | `onion_daemon.elf`, `onion_util.elf`, `onion_elfldr.elf` |
+| [kstuff](https://github.com/EchoStretch/kstuff) on its own | `kstuff.elf` (only shown when neither HEN is running, since both start kstuff themselves) |
 
 **The exploit can't be detected.** Exploits such as [Relapse](https://github.com/ntfargo/Relapse-Exploit)
 run in the browser and leave only a payload loader (`elfldr.elf`) behind, the same one other
@@ -231,7 +232,7 @@ exploits leave. So the exploit is a setting: pick or type it in **Exploit** (or 
 They show up in three places:
 
 - On the home-screen card (and the cards for Settings and other system apps), the last line:
-  *Firmware 13.42 · Relapse · etaHEN*.
+  *Firmware 13.42 · Relapse · etaHEN*, or *Firmware 13.42 · Relapse · kstuff* without a HEN.
 - Up to two buttons on that card: *Relapse · FW 13.42* linking to the exploit's page, and
   *etaHEN* linking to the HEN's. Discord doesn't show your own buttons to you; other people see
   them.

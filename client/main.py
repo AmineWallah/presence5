@@ -57,6 +57,7 @@ UNREACHABLE_MAX_WAIT = 30  # seconds between checks while the console is off or 
 HEN_PAGES = {
     "etaHEN": "https://github.com/etaHEN/etaHEN",
     "onionHEN": "https://github.com/aydencharles/onionHEN",
+    "kstuff": "https://github.com/EchoStretch/kstuff",
 }
 # Exploits can't be detected (they all leave the same payload loader behind),
 # so the exploit is a setting; these get a button to their page.

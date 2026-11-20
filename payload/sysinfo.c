@@ -7,6 +7,9 @@
 //   etaHEN    "etaHEN Utility Daemon", "etaHEN Critical services"
 //             (seen as "etaHEN Utility Daem", "etaHEN Critical ser")
 //   onionHEN  "onion_daemon.elf", "onion_util.elf", "onion_elfldr.elf"
+//   kstuff    "kstuff.elf" run on its own (fake PKG and homebrew support). etaHEN
+//             and onionHEN start kstuff themselves, so it is only reported
+//             when neither of them is running.
 // These are the names each project looks for itself. The names are set with
 // thr_set_name, so both the process name (ki_comm) and the thread name
 // (ki_tdname) are checked.
@@ -37,6 +40,7 @@ static const struct {
 } hens[] = {
     {"etaHEN", {"etaHEN", NULL}},
     {"onionHEN", {"onion_daemon", "onion_util", "onion_elfldr", NULL}},
+    {"kstuff", {"kstuff", NULL}},  // keep last: only when no full HEN is running
 };
 #define NHENS (sizeof(hens) / sizeof(hens[0]))
 
@@ -111,6 +115,9 @@ void sysinfo(char* out, size_t out_size, bool debug) {
 
     bool any = false;
     for (size_t h = 0; h < NHENS && at < out_size; h++) {
+        if (h == NHENS - 1 && any) {
+            break;  // kstuff, started by the HEN already reported
+        }
         if (found[h]) {
             at += (size_t)snprintf(out + at, out_size - at, "HEN %s\n", hens[h].name);
             any = true;
