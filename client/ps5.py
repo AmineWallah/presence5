@@ -110,6 +110,33 @@ def fetch_raw(host: str, command: str, port: int = 8000, timeout: float = 5) -> 
         raise ConsoleUnreachable from e
 
 
+@dataclass
+class SysInfo:
+    firmware: str | None   # "4.03"
+    hens: list             # ["etaHEN"], ["onionHEN"] or []
+
+    def summary(self) -> str:
+        """'FW 4.03 · etaHEN'."""
+        parts = ([f"FW {self.firmware}"] if self.firmware else []) + list(self.hens)
+        return " \u00b7 ".join(parts)
+
+
+def fetch_sysinfo(host: str, port: int = 8000) -> SysInfo | None:
+    """The console's firmware and running HEN. None from an older payload."""
+    data = fetch_raw(host, "SYS", port, timeout=5)
+    firmware, hens, answered = None, [], False
+    for line in data.splitlines()[1:]:  # the first line is the usual state line
+        key, _, value = line.partition(" ")
+        value = value.strip()
+        if key == "FW" and value:
+            firmware, answered = value, True
+        elif key == "HEN" and value:
+            answered = True
+            if value != "none":
+                hens.append(value)
+    return SysInfo(firmware, hens) if answered else None
+
+
 if __name__ == "__main__":
     # Quick standalone check against the console.
     logging.basicConfig(level=logging.DEBUG)

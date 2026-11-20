@@ -71,6 +71,7 @@ The other settings are optional:
 | Artwork key | A [SteamGridDB](https://www.steamgriddb.com) API key, for game logos and icons. See [Game artwork](#game-artwork). |
 | Artwork type | Which SteamGridDB picture to show: **Logo**, **Icon** or **Cover**. |
 | Poster key | Optional [TMDB](https://www.themoviedb.org) API key, for the best Blu-ray posters. See [Movies and TV](#movies-and-tv). |
+| Show firmware and HEN | The console's firmware and running HEN (etaHEN, onionHEN) on the home-screen card, with a button to the HEN's page, and in the small logo's hover text. See [Firmware and HEN](#firmware-and-hen). |
 | Console logo | Public web address of the PlayStation logo to show. Leave empty for the project's own (see [The PlayStation logo](#the-playstation-logo)). |
 | Show "Browsing the menu" | When ticked, Discord shows *Playing PlayStation 5 / Browsing the menu* while you are on the home screen. Untick it to show nothing there. |
 
@@ -96,6 +97,7 @@ presence5-cli.exe <PS5_IP>
 | `--sgdb-key KEY` | SteamGridDB API key for game artwork. Can also be set with the `SGDB_API_KEY` environment variable. |
 | `--art {logo,icon,cover}` | Which SteamGridDB picture to show. Default: `logo`. |
 | `--tmdb-key KEY` | TMDB API key or read access token, for Blu-ray posters. Can also be set with `TMDB_API_KEY`. |
+| `--no-system-info` | Don't show the firmware and HEN. |
 | `--logo-url URL` | Public web address of the PlayStation logo to show. |
 | `-v`, `--verbose` | Print debug output. Useful when reporting an issue. |
 
@@ -207,6 +209,29 @@ Without any, the ProsperoEden icon is shown. The timer starts when the game was 
 
 This needs the payload from this version, and ProsperoEden's data in its usual place
 (`/data/prosperoeden`). Name your files after the game for the right title on Discord.
+
+## Firmware and HEN
+
+The payload's `SYS` command reports the console's firmware (read from the kernel) and which
+homebrew enabler is running, recognised by the names of the processes each one leaves running:
+
+| HEN | Processes |
+| --- | --- |
+| [etaHEN](https://github.com/etaHEN/etaHEN) | `etaHEN Utility Daemon`, `etaHEN Critical services` |
+| [onionHEN](https://github.com/aydencharles/onionHEN) | `onion_daemon.elf`, `onion_util.elf`, `onion_elfldr.elf` |
+
+They show up in three places:
+
+- On the home-screen card (and the cards for Settings and other system apps), the last line:
+  *Firmware 4.03 · etaHEN*.
+- A button on that card, *etaHEN · FW 4.03*, linking to the HEN's page. Discord doesn't show
+  your own buttons to you; other people see it.
+- When hovering over the small logo on every card: *PlayStation 5 · FW 4.03 · etaHEN*, or
+  *PS5SX2 · …* and *ProsperoEden · …* on emulator cards.
+
+They are checked every two minutes, so starting or stopping a HEN shows up on its own. The HEN's
+version isn't shown: neither HEN leaves it anywhere the payload can read. Anyone who can see your
+Discord profile sees this; turn it off with the setting or `--no-system-info`.
 
 ## When the connection drops
 

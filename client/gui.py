@@ -44,7 +44,7 @@ class Worker(QThread):
 
     def __init__(self, host: str, discord_path: str | None, interval: int,
                  show_menu: bool, sgdb_key: str | None, art_kind: str, logo_url: str | None,
-                 tmdb_key: str | None):
+                 tmdb_key: str | None, show_sysinfo: bool):
         super().__init__()
         self.host = host
         self.discord_path = discord_path
@@ -54,12 +54,13 @@ class Worker(QThread):
         self.art_kind = art_kind
         self.logo_url = logo_url
         self.tmdb_key = tmdb_key
+        self.show_sysinfo = show_sysinfo
 
     def run(self) -> None:
         client = PresenceClient(self.host, PAYLOAD_PORT, self.discord_path,
                                 show_menu=self.show_menu, sgdb_key=self.sgdb_key,
                                 art_kind=self.art_kind, logo_url=self.logo_url,
-                                tmdb_key=self.tmdb_key)
+                                tmdb_key=self.tmdb_key, show_sysinfo=self.show_sysinfo)
         last_image_url = None
         try:
             while not self.isInterruptionRequested():
@@ -161,6 +162,12 @@ class MainWindow(QWidget):
         self.menu_input = QCheckBox("Show \u201cBrowsing the menu\u201d on the home screen")
         self.menu_input.setChecked(self.settings.value("show_menu", True, bool))
 
+        self.sysinfo_input = QCheckBox("Show firmware and HEN (etaHEN, onionHEN)")
+        self.sysinfo_input.setChecked(self.settings.value("show_sysinfo", True, bool))
+        self.sysinfo_input.setToolTip(
+            "On the home-screen card, with a button to the HEN's page, and when hovering "
+            "over the small logo on every card. Anyone who sees your profile sees it.")
+
         self.tmdb_input = QLineEdit(self.settings.value("tmdb_key", "", str))
         self.tmdb_input.setEchoMode(QLineEdit.EchoMode.Password)
         self.tmdb_input.setPlaceholderText("Optional: TMDB API key")
@@ -198,6 +205,7 @@ class MainWindow(QWidget):
         form.addRow("Poster key", self.tmdb_input)
         form.addRow("Console logo", self.logo_input)
         form.addRow("", self.menu_input)
+        form.addRow("", self.sysinfo_input)
 
         self.error_label = QLabel()
         self.error_label.setStyleSheet(f"color: {RED};")
@@ -348,6 +356,7 @@ class MainWindow(QWidget):
         art_kind = self.art_input.currentData()
         logo_url = self.logo_input.text().strip() or None
         tmdb_key = self.tmdb_input.text().strip() or None
+        show_sysinfo = self.sysinfo_input.isChecked()
         if logo_url and not logo_url.startswith(("https://", "http://")):
             self.show_error("The console logo must be a web address (https://…).")
             self.logo_input.setFocus()
@@ -361,6 +370,7 @@ class MainWindow(QWidget):
         self.settings.setValue("art_kind", art_kind)
         self.settings.setValue("logo_url", logo_url or "")
         self.settings.setValue("tmdb_key", tmdb_key or "")
+        self.settings.setValue("show_sysinfo", show_sysinfo)
 
         self.error_label.hide()
         self.set_inputs_enabled(False)
@@ -369,7 +379,7 @@ class MainWindow(QWidget):
         self.set_status(self.discord_status, GREY, "Discord: connecting…")
 
         self.worker = Worker(host, discord_path, interval, show_menu, sgdb_key, art_kind, logo_url,
-                             tmdb_key)
+                             tmdb_key, show_sysinfo)
         self.worker.updated.connect(self.on_updated)
         self.worker.cover_loaded.connect(self.on_cover_loaded)
         self.worker.finished.connect(self.on_worker_finished)
@@ -504,7 +514,7 @@ class MainWindow(QWidget):
     def set_inputs_enabled(self, enabled: bool) -> None:
         for widget in (self.ip_input, self.discord_input, self.interval_input,
                        self.menu_input, self.sgdb_input, self.art_input, self.logo_input,
-                       self.tmdb_input):
+                       self.tmdb_input, self.sysinfo_input):
             widget.setEnabled(enabled)
 
     @staticmethod

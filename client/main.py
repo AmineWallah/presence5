@@ -1,4 +1,5 @@
-from ps5 import fetch_state, GameState, ConsoleUnreachable, fetch_param, fetch_disc, DiscInfo
+from ps5 import (fetch_state, GameState, ConsoleUnreachable, fetch_param, fetch_disc, DiscInfo,
+                 fetch_sysinfo, SysInfo)
 from titles import TitleInfo, title_from_param, lookup_ps4_title, store_image_for
 from discord_games import GameList
 from artwork import find_artwork, ArtworkError, KINDS as ART_KINDS
@@ -52,6 +53,12 @@ DISC_RETRIES = 3  # polls to wait for a disc that wasn't readable yet
 SHOW_NAME, SHOW_STATE, SHOW_DETAILS = 0, 1, 2
 
 UNREACHABLE_MAX_WAIT = 30  # seconds between checks while the console is off or offline
+# Each homebrew enabler's page, for the button on the home-screen card.
+HEN_PAGES = {
+    "etaHEN": "https://github.com/etaHEN/etaHEN",
+    "onionHEN": "https://github.com/aydencharles/onionHEN",
+}
+SYSINFO_REFRESH = 120  # seconds between asking for the firmware and HEN again
 _UNSET = object()  # "nothing polled yet", so the first answer always counts as a change
 
 
@@ -81,7 +88,8 @@ def pick_console_image(custom: str | None = None) -> str:
 class PresenceClient:
     def __init__(self, host: str, port: int, discord_path: str | None = None,
                  show_menu: bool = True, sgdb_key: str | None = None, art_kind: str = "logo",
-                 logo_url: str | None = None, tmdb_key: str | None = None):
+                 logo_url: str | None = None, tmdb_key: str | None = None,
+                 show_sysinfo: bool = True):
         self.host = host
         self.port = port
         self.show_menu = show_menu
@@ -95,6 +103,10 @@ class PresenceClient:
         self.title_cache = {}
         self.games = GameList()  # Discord's own game list, for icons
         self.platform_ok = True   # set False once Discord refuses the "platform" field
+        self.buttons_ok = True    # set False once Discord refuses buttons
+        self.show_sysinfo = show_sysinfo  # firmware and HEN on the cards
+        self.sysinfo: SysInfo | None = None
+        self.sysinfo_at = -1e9
         self.art_warning: str | None = None  # last SteamGridDB problem, for the GUI
         self.console_image = pick_console_image(logo_url or None)
         self.tmdb_key = tmdb_key or None  # TMDB, for movie and TV posters
@@ -199,7 +211,9 @@ class PresenceClient:
             state = fetch_state(self.host, self.port)
             if self.misses:
                 log.info("console is answering again")
+                self.sysinfo_at = -1e9  # it may have been restarted: ask again
             self.misses = 0
+            self._refresh_sysinfo()
             current_id = state.title_id if state else None
             emu = None
             if state is not None and is_ps5sx2(state.title_id):
@@ -280,15 +294,21 @@ class PresenceClient:
                 if not self.ipc.connected:
                     self.ipc.connect()
                     log.info("connected to Discord at %s", self.ipc.path)
-                activity = self.desired
+                activity = self._with_sysinfo(self.desired)
                 if activity and not self.platform_ok:
                     activity = {k: v for k, v in activity.items() if k != "platform"}
+                if activity and not self.buttons_ok:
+                    activity = {k: v for k, v in activity.items() if k != "buttons"}
                 accepted = self.ipc.set_activity(activity)
-                if not accepted and activity and "platform" in activity:
-                    # Experimental field: drop it for the rest of the run and resend.
-                    log.warning("Discord refused the PlayStation 5 platform tag; sending without it")
-                    self.platform_ok = False
-                    activity = {k: v for k, v in activity.items() if k != "platform"}
+                if not accepted and activity and ("platform" in activity or "buttons" in activity):
+                    # Optional fields: drop them for the rest of the run and resend.
+                    if "platform" in activity:
+                        log.warning("Discord refused the PlayStation 5 platform tag; sending without it")
+                        self.platform_ok = False
+                    if "buttons" in activity:
+                        log.warning("Discord refused the button; sending without it")
+                        self.buttons_ok = False
+                    activity = {k: v for k, v in activity.items() if k not in ("platform", "buttons")}
                     self.ipc.set_activity(activity)
                 self.synced = True
                 self.discord_down = False
@@ -298,6 +318,48 @@ class PresenceClient:
                     log.warning("Discord is not reachable (%s). Is it running? Will keep retrying.",
                                 self.ipc.requested_path or "looked in the usual places")
                 self.discord_down = True
+
+    def _refresh_sysinfo(self) -> None:
+        """Ask for the firmware and HEN every couple of minutes (a HEN can be
+        started or stopped at any time)."""
+        if not self.show_sysinfo or time.monotonic() - self.sysinfo_at < SYSINFO_REFRESH:
+            return
+        self.sysinfo_at = time.monotonic()
+        try:
+            found = fetch_sysinfo(self.host, self.port)
+        except ConsoleUnreachable:
+            return
+        if found is None and self.sysinfo is None:
+            log.info("this payload doesn't report the firmware; send this version's presence.elf")
+        if found != self.sysinfo:
+            if found:
+                log.info("console: %s", found.summary() + ("" if found.hens else " (no HEN running)"))
+            self.sysinfo = found
+            self.synced = False  # resend the card with it
+
+    def _with_sysinfo(self, activity: dict | None) -> dict | None:
+        """The card with the firmware and HEN added:
+        - home-screen and system-app cards: on the last line, plus a button to
+          the HEN's page;
+        - every card: when hovering over the small logo (or the PlayStation logo)."""
+        info = self.sysinfo
+        if not activity or not self.show_sysinfo or info is None or not info.summary():
+            return activity
+        summary = info.summary()
+        activity = dict(activity)
+        assets = dict(activity.get("assets") or {})
+        if assets.get("small_image"):
+            assets["small_text"] = f"{assets.get('small_text') or CONSOLE_NAME} \u00b7 {summary}"[:128]
+        elif assets.get("large_image") == self.console_image:
+            assets["large_text"] = f"{assets.get('large_text') or CONSOLE_NAME} \u00b7 {summary}"[:128]
+        activity["assets"] = assets
+        if activity.get("name") == CONSOLE_NAME and "state" not in activity:
+            line = f"Firmware {info.firmware}" if info.firmware else ""
+            activity["state"] = " \u00b7 ".join(p for p in [line] + list(info.hens) if p)
+            if info.hens and info.hens[0] in HEN_PAGES:
+                label = f"{info.hens[0]} \u00b7 FW {info.firmware}" if info.firmware else info.hens[0]
+                activity["buttons"] = [{"label": label[:32], "url": HEN_PAGES[info.hens[0]]}]
+        return activity
 
     def _show_system(self, state: GameState, kind: str, text: str) -> None:
         """One of the PS5's own apps: a menu-like screen, or something being watched."""
@@ -633,6 +695,8 @@ def main():
     parser.add_argument('--tmdb-key', default=os.environ.get("TMDB_API_KEY"), metavar='KEY',
                         help="TMDB API key or read access token, for movie and TV posters "
                              "(or set TMDB_API_KEY)")
+    parser.add_argument('--no-system-info', action='store_true',
+                        help="Don't show the console's firmware and HEN (etaHEN, onionHEN)")
     parser.add_argument('--logo-url', default=None, metavar='URL',
                         help="Public address of the PlayStation logo to show (default: the "
                              "project's assets/ps-logo.png)")
@@ -654,7 +718,8 @@ def main():
 
     client = PresenceClient(args.ps5_ip, PAYLOAD_PORT, args.discord,
                             show_menu=not args.no_menu, sgdb_key=args.sgdb_key, art_kind=args.art,
-                            logo_url=args.logo_url, tmdb_key=args.tmdb_key)
+                            logo_url=args.logo_url, tmdb_key=args.tmdb_key,
+                            show_sysinfo=not args.no_system_info)
     try:
         while True:
             client.step()
