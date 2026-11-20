@@ -1,5 +1,7 @@
 # Presence5
 
+**Version 1.0.0** · [Release notes](RELEASE_NOTES.md)
+
 A PlayStation5 payload that works alongside a desktop client to display your game activity on Discord
 through its Rich Presence feature.
 
@@ -12,8 +14,8 @@ on your PC, asks the payload every few seconds, and passes the result to your lo
 
 ## Setup
 
-Please note that this has only been tested on firmware 13.60, CachyOS and Windows 11. I will be
-more than happy to fix any issues that come up, so feel free to open one.
+Please note that this has been tested on firmware 13.42 and 13.60, CachyOS and Windows 11. I will
+be more than happy to fix any issues that come up, so feel free to open one.
 
 ### What you will need
 
@@ -140,6 +142,15 @@ uv run pyinstaller --onefile --name presence5-cli client/main.py
 
 Executables are built for the system you run the build on, so the Windows ones have to be built
 on Windows and the Linux ones on Linux.
+
+On Windows, double-click `build-windows.bat`. It installs uv if needed (uv fetches Python by itself),
+then builds `presence5-windows.exe` and `presence5-cli.exe` into `dist\`.
+
+### Automatic builds
+
+`.github/workflows/release.yml` builds the payload and the Linux and Windows clients on GitHub.
+Pushing a tag such as `v1.0.0` also publishes them as a release, described by `RELEASE_NOTES.md`.
+It can be run by hand from the Actions tab to just get the files.
 
 ## How it looks on Discord
 

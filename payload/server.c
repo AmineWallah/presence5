@@ -15,6 +15,8 @@
 #include <sys/stat.h>
 
 #include "disc.h"
+
+#define PRESENCE5_VERSION "1.0.0"
 #include "eden.h"
 #include <ps5/kernel.h>
 
@@ -103,7 +105,7 @@ static int open_server(bool replace) {
 #define ACCEPT_FAILS_BEFORE_REOPEN 3
 
 int main(void) {
-    notify("Payload sent");
+    notify("Presence5 " PRESENCE5_VERSION ": payload sent");
     char line[64]; // Holds finished message to send
 
     int fd = open_server(true);

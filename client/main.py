@@ -4,6 +4,7 @@ from titles import TitleInfo, title_from_param, lookup_ps4_title, store_image_fo
 from discord_games import GameList
 from artwork import find_artwork, ArtworkError, KINDS as ART_KINDS
 from homebrew import homebrew_icon
+from version import __version__
 from media import (DISC_PLAYER, system_app, app_kind, find_poster, title_of_disc,
                    wikipedia_game_cover)
 import ps5sx2
@@ -686,6 +687,7 @@ def main():
         description='A Discord Rich Presence client for PlayStation 5 game activity display'
     )
 
+    parser.add_argument('--version', action='version', version=f"presence5 {__version__}")
     parser.add_argument('ps5_ip', type=valid_ipv4, nargs='?',
                         help="Target PS5 IP Address (e.g, 192.168.1.1)")
     parser.add_argument('--poster-test', metavar='NAME',

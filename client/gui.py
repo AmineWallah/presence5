@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 
 from discord_ipc import default_discord_path
 from artwork import KINDS as ART_KINDS
+from version import __version__
 from main import SETUP_ITEMS, MENU_TEXT, PAYLOAD_PORT, PresenceClient
 
 log = logging.getLogger(__name__)
@@ -139,7 +140,7 @@ def format_elapsed(seconds: int) -> str:
 class MainWindow(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("presence5")
+        self.setWindowTitle(f"presence5 {__version__}")
         self.setWindowIcon(make_icon())
         self.setMinimumWidth(380)
 
