@@ -180,6 +180,16 @@ so.
 Discord shows the large image in a square, so **Icon** and **Cover** fill it best. Logos are usually
 wide; if Discord crops yours badly, switch to Icon.
 
+## When the connection drops
+
+If the PS5 loses its network (Wi-Fi drop, cable pulled, rest mode), the payload closes its
+listening socket and tries to open it again after 5, 10, 20 and then every 30 seconds. It shows
+one notification when the connection is lost and one when it is listening again, and never
+retries without waiting, so it doesn't slow the console down. It does not need to be re-sent.
+
+The PC client keeps the card through a single missed answer. After two it clears the card and
+checks less often (10, 20, then every 30 seconds) until the console answers again.
+
 ## PS2 games in PS5SX2
 
 [PS5SX2](https://github.com/Swordpdf/PS5SX2) runs every PS2 game under its own title ID (or one of

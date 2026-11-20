@@ -6,6 +6,8 @@
 #include <arpa/inet.h>
 #include <poll.h>
 #include <time.h>
+#include <errno.h>
+#include <sys/time.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -65,32 +67,46 @@ static int bind_port(int fd, struct sockaddr_in* addr) {
     return -1;
 }
 
-int main(void) {
-    notify("Payload sent");
-    char line[64]; // Holds finished message to send
-
+// Opens the listening socket on port 8000, or returns -1. With replace, an
+// older copy of the payload holding the port is asked to quit first.
+static int open_server(bool replace) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd == -1) {
-        notify("Socket failed");
-        return 1;
+    if (fd < 0) {
+        return -1;
     }
-
-    struct sockaddr_in server_addr = {0};
-    server_addr.sin_family = AF_INET;
-    server_addr.sin_port = htons(8000);
-    server_addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    struct sockaddr_in addr = {0};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(8000);
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
 
     int opt = 1;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
 
-    // Server initialization
-    if (bind_port(fd, &server_addr) != 0) {
-        notify("Bind failed");
-        return 1;
+    int bound = replace ? bind_port(fd, &addr) : bind(fd, (struct sockaddr*)&addr, sizeof(addr));
+    if (bound != 0 || listen(fd, 4) != 0) {
+        close(fd);
+        return -1;
     }
+    return fd;
+}
 
-    if (listen(fd, 1) != 0) {
-        notify("Listen failed");
+// When the network goes away (Wi-Fi drop, cable pulled, rest mode) the
+// listening socket can go bad: accept() then fails at once, every time. The
+// socket is closed and reopened instead, waiting longer between tries each
+// time (5 s, 10 s, 20 s, then every 30 s), with one notification when the
+// connection is lost and one when it is back. Nothing here ever loops
+// without waiting.
+#define RETRY_FIRST 5
+#define RETRY_MAX 30
+#define ACCEPT_FAILS_BEFORE_REOPEN 3
+
+int main(void) {
+    notify("Payload sent");
+    char line[64]; // Holds finished message to send
+
+    int fd = open_server(true);
+    if (fd < 0) {
+        notify("Could not open port 8000");
         return 1;
     }
     notify("Server initialized");
@@ -103,16 +119,22 @@ int main(void) {
     struct timespec now;
 
     struct pollfd pfd = {0};
-    pfd.fd = fd;
     pfd.events = POLLIN;
     int running = 1;
+    int accept_fails = 0;
+    int retry_wait = RETRY_FIRST;   // seconds until the next try at reopening
+    bool lost_notified = false;
+    bool title_fail_notified = false;
     while (running) {
         char seen[32] = "";
         int bigAppId = sceSystemServiceGetAppIdOfRunningBigApp();
 
         if (bigAppId >= 0) {
             if (sceSystemServiceGetAppTitleId(bigAppId, seen) != 0) {
-                notify("Failed to get title id");
+                if (!title_fail_notified) {  // once, not every two seconds
+                    notify("Failed to get title id");
+                    title_fail_notified = true;
+                }
                 seen[0] = '\0';
             }
         }
@@ -123,17 +145,63 @@ int main(void) {
             start_sec = now.tv_sec;
         }
 
-        int ready = poll(&pfd, 1, 2000);
-        if (ready <= 0 || !(pfd.revents & POLLIN)) {
-            continue;
+        // No listening socket: wait, then try to open one again.
+        if (fd < 0) {
+            sleep(retry_wait);
+            fd = open_server(false);
+            if (fd < 0) {
+                retry_wait = retry_wait * 2 > RETRY_MAX ? RETRY_MAX : retry_wait * 2;
+                continue;
+            }
+            retry_wait = RETRY_FIRST;
+            accept_fails = 0;
+            if (lost_notified) {
+                notify("Presence: listening again");
+                lost_notified = false;
+            }
         }
 
-        // Last step
-        int client = accept(fd, NULL, NULL);
-        if (client < 0) {
-            notify("Accept failed");
+        pfd.fd = fd;
+        pfd.revents = 0;
+        int ready = poll(&pfd, 1, 2000);
+        if (ready == 0) {
             continue;
         }
+        bool broken = ready < 0 || (pfd.revents & (POLLERR | POLLHUP | POLLNVAL));
+        int client = -1;
+        if (!broken) {
+            if (!(pfd.revents & POLLIN)) {
+                sleep(1);
+                continue;
+            }
+            client = accept(fd, NULL, NULL);
+            if (client < 0) {
+                // A caller that gave up before we answered is not a fault.
+                if (errno == ECONNABORTED || errno == EINTR || errno == EAGAIN) {
+                    sleep(1);
+                    continue;
+                }
+                if (++accept_fails < ACCEPT_FAILS_BEFORE_REOPEN) {
+                    sleep(2);
+                    continue;
+                }
+                broken = true;
+            }
+        }
+        if (broken) {
+            close(fd);
+            fd = -1;
+            if (!lost_notified) {
+                notify("Presence: connection lost, waiting for the network");
+                lost_notified = true;
+            }
+            continue;
+        }
+        accept_fails = 0;
+
+        // A caller that stops reading must not hold the payload up.
+        struct timeval limit = {3, 0};
+        setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit));
 
         if (current[0] == '\0') {
             snprintf(line, sizeof(line), "IDLE\n");
@@ -183,7 +251,9 @@ int main(void) {
         close(client);
     }
 
-    close(fd);
+    if (fd >= 0) {
+        close(fd);
+    }
     notify("Server closed");
 
     return 0;

@@ -88,7 +88,8 @@ class Worker(QThread):
 
                 # Sleep in short slices so Stop takes effect quickly.
                 waited = 0
-                while waited < self.interval * 1000 and not self.isInterruptionRequested():
+                wait_ms = client.wait_time(self.interval) * 1000
+                while waited < wait_ms and not self.isInterruptionRequested():
                     self.msleep(100)
                     waited += 100
         finally:

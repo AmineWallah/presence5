@@ -48,6 +48,7 @@ DISC_RETRIES = 3  # polls to wait for a disc that wasn't readable yet
 # Discord's status_display_type: which line the member list shows after "Playing".
 SHOW_NAME, SHOW_STATE, SHOW_DETAILS = 0, 1, 2
 
+UNREACHABLE_MAX_WAIT = 30  # seconds between checks while the console is off or offline
 _UNSET = object()  # "nothing polled yet", so the first answer always counts as a change
 
 
@@ -103,10 +104,18 @@ class PresenceClient:
         self.title: TitleInfo | None = None
         self.started_at: int | None = None  # Unix time the game (or menu) started
         self.in_menu = False
+        self.misses = 0  # checks in a row the console didn't answer
 
     @property
     def console_reachable(self) -> bool:
         return self.previous_id != "unreachable"
+
+    def wait_time(self, interval: float) -> float:
+        """Seconds until the next check. While the console doesn't answer, the
+        checks get further apart (up to every 30 s) instead of hammering it."""
+        if self.misses <= 1:
+            return interval
+        return min(UNREACHABLE_MAX_WAIT, max(interval, interval * 2 ** min(self.misses - 1, 4)))
 
     @property
     def discord_connected(self) -> bool:
@@ -180,6 +189,9 @@ class PresenceClient:
         # 1. What is the console doing?
         try:
             state = fetch_state(self.host, self.port)
+            if self.misses:
+                log.info("console is answering again")
+            self.misses = 0
             current_id = state.title_id if state else None
             emu = None
             if state is not None and is_ps5sx2(state.title_id):
@@ -225,12 +237,16 @@ class PresenceClient:
                 self.synced = False
 
         except ConsoleUnreachable:
-            if self.previous_id != "unreachable":
-                log.warning("console unreachable at %s:%s, clearing presence", self.host, self.port)
-                self.desired = None
-                self.synced = False
-                self._clear_game()
-            self.previous_id = "unreachable"
+            self.misses += 1
+            # One missed answer (a Wi-Fi blip, a busy console) keeps the card as it is.
+            if self.misses >= 2:
+                if self.previous_id != "unreachable":
+                    log.warning("console unreachable at %s:%s, clearing presence; will keep "
+                                "checking, less often", self.host, self.port)
+                    self.desired = None
+                    self.synced = False
+                    self._clear_game()
+                self.previous_id = "unreachable"
 
         # 2. Did Discord go away while nothing else changed?
         if self.synced and not self.ipc.is_alive():
@@ -550,7 +566,7 @@ def main():
     try:
         while True:
             client.step()
-            time.sleep(args.interval)
+            time.sleep(client.wait_time(args.interval))
     except KeyboardInterrupt:
         log.info("stopping")
     finally:
