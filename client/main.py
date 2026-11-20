@@ -58,6 +58,11 @@ HEN_PAGES = {
     "etaHEN": "https://github.com/etaHEN/etaHEN",
     "onionHEN": "https://github.com/aydencharles/onionHEN",
 }
+# Exploits can't be detected (they all leave the same payload loader behind),
+# so the exploit is a setting; these get a button to their page.
+EXPLOIT_PAGES = {
+    "relapse": "https://github.com/ntfargo/Relapse-Exploit",
+}
 SYSINFO_REFRESH = 120  # seconds between asking for the firmware and HEN again
 _UNSET = object()  # "nothing polled yet", so the first answer always counts as a change
 
@@ -89,7 +94,7 @@ class PresenceClient:
     def __init__(self, host: str, port: int, discord_path: str | None = None,
                  show_menu: bool = True, sgdb_key: str | None = None, art_kind: str = "logo",
                  logo_url: str | None = None, tmdb_key: str | None = None,
-                 show_sysinfo: bool = True):
+                 show_sysinfo: bool = True, exploit: str | None = None):
         self.host = host
         self.port = port
         self.show_menu = show_menu
@@ -106,6 +111,7 @@ class PresenceClient:
         self.buttons_ok = True    # set False once Discord refuses buttons
         self.show_sysinfo = show_sysinfo  # firmware and HEN on the cards
         self.sysinfo: SysInfo | None = None
+        self.exploit = (exploit or "").strip() or None  # e.g. "Relapse", from the settings
         self.sysinfo_at = -1e9
         self.art_warning: str | None = None  # last SteamGridDB problem, for the GUI
         self.console_image = pick_console_image(logo_url or None)
@@ -333,19 +339,26 @@ class PresenceClient:
             log.info("this payload doesn't report the firmware; send this version's presence.elf")
         if found != self.sysinfo:
             if found:
-                log.info("console: %s", found.summary() + ("" if found.hens else " (no HEN running)"))
+                log.info("console: firmware %s, %s, payload loader %s", found.firmware or "?",
+                         " + ".join(found.hens) or "no HEN running",
+                         "running" if found.loader else "not seen")
             self.sysinfo = found
             self.synced = False  # resend the card with it
 
     def _with_sysinfo(self, activity: dict | None) -> dict | None:
-        """The card with the firmware and HEN added:
-        - home-screen and system-app cards: on the last line, plus a button to
-          the HEN's page;
+        """The card with the firmware, exploit and HEN added:
+        - home-screen and system-app cards: on the last line, plus buttons to
+          the exploit's and the HEN's pages;
         - every card: when hovering over the small logo (or the PlayStation logo)."""
         info = self.sysinfo
-        if not activity or not self.show_sysinfo or info is None or not info.summary():
+        if not activity or not self.show_sysinfo:
             return activity
-        summary = info.summary()
+        firmware = info.firmware if info else None
+        hens = list(info.hens) if info else []
+        parts = [x for x in [self.exploit] + hens if x]
+        if not firmware and not parts:
+            return activity
+        summary = " \u00b7 ".join(([f"FW {firmware}"] if firmware else []) + parts)
         activity = dict(activity)
         assets = dict(activity.get("assets") or {})
         if assets.get("small_image"):
@@ -354,11 +367,19 @@ class PresenceClient:
             assets["large_text"] = f"{assets.get('large_text') or CONSOLE_NAME} \u00b7 {summary}"[:128]
         activity["assets"] = assets
         if activity.get("name") == CONSOLE_NAME and "state" not in activity:
-            line = f"Firmware {info.firmware}" if info.firmware else ""
-            activity["state"] = " \u00b7 ".join(p for p in [line] + list(info.hens) if p)
-            if info.hens and info.hens[0] in HEN_PAGES:
-                label = f"{info.hens[0]} \u00b7 FW {info.firmware}" if info.firmware else info.hens[0]
-                activity["buttons"] = [{"label": label[:32], "url": HEN_PAGES[info.hens[0]]}]
+            line = [f"Firmware {firmware}"] if firmware else []
+            activity["state"] = " \u00b7 ".join(line + parts)[:128]
+            buttons = []
+            fw = f" \u00b7 FW {firmware}" if firmware else ""
+            if self.exploit and self.exploit.casefold() in EXPLOIT_PAGES:
+                buttons.append({"label": f"{self.exploit}{fw}"[:32],
+                                "url": EXPLOIT_PAGES[self.exploit.casefold()]})
+            for hen in hens:
+                if hen in HEN_PAGES and len(buttons) < 2:
+                    buttons.append({"label": (hen if buttons else f"{hen}{fw}")[:32],
+                                    "url": HEN_PAGES[hen]})
+            if buttons:
+                activity["buttons"] = buttons
         return activity
 
     def _show_system(self, state: GameState, kind: str, text: str) -> None:
@@ -636,6 +657,23 @@ def build_emulator_menu_activity(since: int, console_image: str = CONSOLE_IMAGE,
     return activity
 
 
+def console_info(host: str) -> None:
+    try:
+        info = fetch_sysinfo(host, PAYLOAD_PORT, debug=True)
+    except ConsoleUnreachable:
+        print("The console didn't answer. Is the payload running?")
+        return
+    if info is None:
+        print("This payload doesn't report the firmware; send this version's presence.elf.")
+        return
+    print(f"firmware:       {info.firmware or '?'}")
+    print(f"HEN:            {' + '.join(info.hens) or 'none found'}")
+    print(f"payload loader: {'elfldr is running' if info.loader else 'not seen'}")
+    print(f"processes ({len(info.processes)}), as 'pid process name | thread name':")
+    for line in info.processes:
+        print("  " + line)
+
+
 def poster_test(name: str, tmdb_key: str | None) -> None:
     title = title_of_disc(name, None)
     if title is None:
@@ -696,7 +734,13 @@ def main():
                         help="TMDB API key or read access token, for movie and TV posters "
                              "(or set TMDB_API_KEY)")
     parser.add_argument('--no-system-info', action='store_true',
-                        help="Don't show the console's firmware and HEN (etaHEN, onionHEN)")
+                        help="Don't show the console's firmware, exploit and HEN")
+    parser.add_argument('--exploit', default=None, metavar='NAME',
+                        help="The exploit you used, shown with the firmware (e.g. Relapse). It "
+                             "can't be detected: every exploit leaves the same payload loader")
+    parser.add_argument('--console-info', action='store_true',
+                        help="Print the firmware, HEN and every running process the payload "
+                             "sees, then exit")
     parser.add_argument('--logo-url', default=None, metavar='URL',
                         help="Public address of the PlayStation logo to show (default: the "
                              "project's assets/ps-logo.png)")
@@ -715,11 +759,14 @@ def main():
         return
     if not args.ps5_ip:
         parser.error("the PS5's IP address is required")
+    if args.console_info:
+        console_info(args.ps5_ip)
+        return
 
     client = PresenceClient(args.ps5_ip, PAYLOAD_PORT, args.discord,
                             show_menu=not args.no_menu, sgdb_key=args.sgdb_key, art_kind=args.art,
                             logo_url=args.logo_url, tmdb_key=args.tmdb_key,
-                            show_sysinfo=not args.no_system_info)
+                            show_sysinfo=not args.no_system_info, exploit=args.exploit)
     try:
         while True:
             client.step()

@@ -243,8 +243,8 @@ int main(void) {
                     }
 
                 } else if (strncmp(cmd, "SYS", 3) == 0) {
-                    static char out[256];
-                    sysinfo(out, sizeof(out));
+                    static char out[32768];
+                    sysinfo(out, sizeof(out), strncmp(cmd, "SYSDEBUG", 8) == 0);
                     send(client, out, strlen(out), MSG_NOSIGNAL);
                 } else if (strncmp(cmd, "EDEN", 4) == 0) {
                     static char out[1024];

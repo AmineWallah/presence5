@@ -7,7 +7,13 @@
 //   etaHEN    "etaHEN Utility Daemon", "etaHEN Critical services"
 //             (seen as "etaHEN Utility Daem", "etaHEN Critical ser")
 //   onionHEN  "onion_daemon.elf", "onion_util.elf", "onion_elfldr.elf"
-// These are the names each project looks for itself.
+// These are the names each project looks for itself. The names are set with
+// thr_set_name, so both the process name (ki_comm) and the thread name
+// (ki_tdname) are checked.
+//
+// A payload loader (elfldr.elf, which exploits such as Relapse start) is
+// reported too. Which exploit started it can't be seen: they all leave the
+// same loader behind.
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -15,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
+#include <unistd.h>
 #include <sys/sysctl.h>
 #include <sys/user.h>
 
@@ -33,7 +40,11 @@ static const struct {
 };
 #define NHENS (sizeof(hens) / sizeof(hens[0]))
 
-void sysinfo(char* out, size_t out_size) {
+static bool name_has(const struct kinfo_proc* kp, const char* what) {
+    return strstr(kp->ki_comm, what) != NULL || strstr(kp->ki_tdname, what) != NULL;
+}
+
+void sysinfo(char* out, size_t out_size, bool debug) {
     size_t at = 0;
     out[0] = '\0';
 #ifndef HOST_TEST
@@ -46,6 +57,17 @@ void sysinfo(char* out, size_t out_size) {
     }
 
     bool found[NHENS] = {false};
+    bool loader = false;
+#ifndef HOST_TEST
+    // Seeing every process may need the shell's privileges.
+    pid_t self = getpid();
+    uint64_t authid = kernel_get_ucred_authid(self);
+    uint8_t caps[16], all[16];
+    memset(all, 0xff, sizeof(all));
+    kernel_get_ucred_caps(self, caps);
+    kernel_set_ucred_authid(self, 0x4800000000010003ull);
+    kernel_set_ucred_caps(self, all);
+#endif
     int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PROC, 0};
     size_t len = 0;
     char* buf = NULL;
@@ -65,13 +87,27 @@ void sysinfo(char* out, size_t out_size) {
         p += kp->ki_structsize;
         for (size_t h = 0; h < NHENS; h++) {
             for (int i = 0; hens[h].procs[i] != NULL; i++) {
-                if (strstr(kp->ki_comm, hens[h].procs[i]) != NULL) {
+                if (name_has(kp, hens[h].procs[i])) {
                     found[h] = true;
                 }
             }
         }
+        if (name_has(kp, "elfldr")) {
+            loader = true;
+        }
+        if (debug && at + 64 < out_size) {
+            at += (size_t)snprintf(out + at, out_size - at, "PROC %d %.19s | %.16s\n", (int)kp->ki_pid,
+                                   kp->ki_comm, kp->ki_tdname);
+        }
     }
     free(buf);
+#ifndef HOST_TEST
+    kernel_set_ucred_authid(self, authid);
+    kernel_set_ucred_caps(self, caps);
+#endif
+    if (loader && at < out_size) {
+        at += (size_t)snprintf(out + at, out_size - at, "LOADER elfldr\n");
+    }
 
     bool any = false;
     for (size_t h = 0; h < NHENS && at < out_size; h++) {

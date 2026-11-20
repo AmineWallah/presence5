@@ -2,7 +2,7 @@
 import json
 import logging
 import socket
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 log = logging.getLogger(__name__)
 
@@ -114,27 +114,28 @@ def fetch_raw(host: str, command: str, port: int = 8000, timeout: float = 5) -> 
 class SysInfo:
     firmware: str | None   # "4.03"
     hens: list             # ["etaHEN"], ["onionHEN"] or []
-
-    def summary(self) -> str:
-        """'FW 4.03 · etaHEN'."""
-        parts = ([f"FW {self.firmware}"] if self.firmware else []) + list(self.hens)
-        return " \u00b7 ".join(parts)
+    loader: bool = False   # a payload loader (elfldr) is running
+    processes: list = field(default_factory=list)  # with debug: "pid name | thread name"
 
 
-def fetch_sysinfo(host: str, port: int = 8000) -> SysInfo | None:
+def fetch_sysinfo(host: str, port: int = 8000, debug: bool = False) -> SysInfo | None:
     """The console's firmware and running HEN. None from an older payload."""
-    data = fetch_raw(host, "SYS", port, timeout=5)
-    firmware, hens, answered = None, [], False
+    data = fetch_raw(host, "SYSDEBUG" if debug else "SYS", port, timeout=8)
+    info, answered = SysInfo(None, []), False
     for line in data.splitlines()[1:]:  # the first line is the usual state line
         key, _, value = line.partition(" ")
         value = value.strip()
         if key == "FW" and value:
-            firmware, answered = value, True
+            info.firmware, answered = value, True
         elif key == "HEN" and value:
             answered = True
             if value != "none":
-                hens.append(value)
-    return SysInfo(firmware, hens) if answered else None
+                info.hens.append(value)
+        elif key == "LOADER":
+            info.loader = True
+        elif key == "PROC":
+            info.processes.append(value)
+    return info if answered else None
 
 
 if __name__ == "__main__":
