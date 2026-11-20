@@ -28,12 +28,12 @@ if errorlevel 1 goto :failed
 
 echo.
 echo Building presence5-windows.exe...
-"%UV%" run pyinstaller --noconfirm --onefile --windowed --name presence5-windows --paths client client\gui.py
+"%UV%" run pyinstaller --noconfirm --onefile --windowed --icon assets\presence5.ico --name presence5-windows --paths client client\gui.py
 if errorlevel 1 goto :failed
 
 echo.
 echo Building presence5-cli.exe...
-"%UV%" run pyinstaller --noconfirm --onefile --name presence5-cli --paths client client\main.py
+"%UV%" run pyinstaller --noconfirm --onefile --icon assets\presence5.ico --name presence5-cli --paths client client\main.py
 if errorlevel 1 goto :failed
 
 echo.

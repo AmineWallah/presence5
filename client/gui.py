@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 from discord_ipc import default_discord_path
 from artwork import KINDS as ART_KINDS
 from version import __version__
+from logo import LOGO_PNG
 from main import SETUP_ITEMS, MENU_TEXT, PAYLOAD_PORT, PresenceClient
 
 log = logging.getLogger(__name__)
@@ -113,7 +114,11 @@ def download(url: str) -> bytes:
 
 
 def make_icon() -> QIcon:
-    """Draw the app icon in code, so there is no image file to ship."""
+    """The presence5 logo, built into the program (client/logo.py)."""
+    pixmap = QPixmap()
+    if pixmap.loadFromData(LOGO_PNG, "PNG"):
+        return QIcon(pixmap)
+    # Fallback if the image can't be decoded: a plain "P5" tile.
     pixmap = QPixmap(64, 64)
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)

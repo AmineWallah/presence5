@@ -36,18 +36,20 @@ jobs:
           - os: ubuntu-24.04
             gui: presence5-linux
             cli: presence5-linux-cli
+            icon: ""
           - os: windows-latest
             gui: presence5-windows
             cli: presence5-cli
+            icon: --icon assets/presence5.ico
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - run: uv sync
       - name: Build the app
-        run: uv run pyinstaller --noconfirm --onefile --windowed --name ${{ matrix.gui }} --paths client client/gui.py
+        run: uv run pyinstaller --noconfirm --onefile --windowed ${{ matrix.icon }} --name ${{ matrix.gui }} --paths client client/gui.py
       - name: Build the command-line version
-        run: uv run pyinstaller --noconfirm --onefile --name ${{ matrix.cli }} --paths client client/main.py
+        run: uv run pyinstaller --noconfirm --onefile ${{ matrix.icon }} --name ${{ matrix.cli }} --paths client client/main.py
       - uses: actions/upload-artifact@v4
         with:
           name: client-${{ matrix.os }}

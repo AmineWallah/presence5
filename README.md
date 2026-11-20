@@ -353,6 +353,15 @@ The two Sony services used here are not officially documented. If they change, n
 may stop appearing until the client is updated. Game detection and the timer do not depend on
 them.
 
+## Logo and Payload Manager
+
+The logo is `assets/presence5.svg` (also `presence5-512.png`, and `presence5.ico` for Windows). It
+is the app's window and tray icon and the Windows programs' icon.
+
+[PS5 Payload Manager](https://github.com/itsPLK/ps5-payload-manager) takes payload icons from the
+repository a payload comes from, not from the payload file. `payload-manager/` is a ready
+repository with Presence5 and its logo; see [its README](payload-manager/README.md).
+
 ## Credits
 
 - [PS5 Payload SDK](https://github.com/ps5-payload-dev/sdk) by John Törnblom, used to build the
