@@ -29,8 +29,8 @@ CFLAGS := -Wall -Werror -g
 
 all: $(ELF)
 
-$(ELF): ./server.c ./disc.c ./disc.h ./eden.c ./eden.h ./sysinfo.c ./sysinfo.h
-	$(CC) $(CFLAGS) -o $@ server.c disc.c eden.c sysinfo.c -lSceSystemService -lkernel_sys
+$(ELF): ./server.c ./disc.c ./disc.h ./eden.c ./eden.h
+	$(CC) $(CFLAGS) -o $@ server.c disc.c eden.c -lSceSystemService -lkernel_sys
 
 clean:
 	rm -f $(ELF)

@@ -110,32 +110,13 @@ def fetch_raw(host: str, command: str, port: int = 8000, timeout: float = 5) -> 
         raise ConsoleUnreachable from e
 
 
-@dataclass
-class SysInfo:
-    firmware: str | None   # "4.03"
-    hens: list             # ["etaHEN"], ["onionHEN"] or []
-    loader: bool = False   # a payload loader (elfldr) is running
-    processes: list = field(default_factory=list)  # with debug: "pid name | thread name"
-
-
-def fetch_sysinfo(host: str, port: int = 8000, debug: bool = False) -> SysInfo | None:
-    """The console's firmware and running HEN. None from an older payload."""
-    data = fetch_raw(host, "SYSDEBUG" if debug else "SYS", port, timeout=8)
-    info, answered = SysInfo(None, []), False
-    for line in data.splitlines()[1:]:  # the first line is the usual state line
+def fetch_firmware(host: str, port: int = 8000) -> str | None:
+    """The console's firmware, e.g. "13.42". None from an older payload."""
+    for line in fetch_raw(host, "FW", port, timeout=5).splitlines()[1:]:
         key, _, value = line.partition(" ")
-        value = value.strip()
-        if key == "FW" and value:
-            info.firmware, answered = value, True
-        elif key == "HEN" and value:
-            answered = True
-            if value != "none":
-                info.hens.append(value)
-        elif key == "LOADER":
-            info.loader = True
-        elif key == "PROC":
-            info.processes.append(value)
-    return info if answered else None
+        if key == "FW" and value.strip():
+            return value.strip()
+    return None
 
 
 if __name__ == "__main__":

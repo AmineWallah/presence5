@@ -71,8 +71,8 @@ The other settings are optional:
 | Artwork key | A [SteamGridDB](https://www.steamgriddb.com) API key, for game logos and icons. See [Game artwork](#game-artwork). |
 | Artwork type | Which SteamGridDB picture to show: **Logo**, **Icon** or **Cover**. |
 | Poster key | Optional [TMDB](https://www.themoviedb.org) API key, for the best Blu-ray posters. See [Movies and TV](#movies-and-tv). |
-| Show firmware, exploit and HEN | Turns the firmware, exploit and HEN on the cards on or off. See [Firmware and HEN](#firmware-and-hen). |
-| Exploit | The exploit you jailbroke with (e.g. *Relapse*), shown with the firmware. Pick it or type it. |
+| Show firmware | The console's firmware on the cards. See [Firmware and setup](#firmware-and-setup). |
+| Show with it | Tick the exploit, HEN and tools you use (Relapse, etaHEN, onionHEN, kstuff, ShadowMount+), or type others; they're shown next to the firmware. |
 | Console logo | Public web address of the PlayStation logo to show. Leave empty for the project's own (see [The PlayStation logo](#the-playstation-logo)). |
 | Show "Browsing the menu" | When ticked, Discord shows *Playing PlayStation 5 / Browsing the menu* while you are on the home screen. Untick it to show nothing there. |
 
@@ -98,9 +98,8 @@ presence5-cli.exe <PS5_IP>
 | `--sgdb-key KEY` | SteamGridDB API key for game artwork. Can also be set with the `SGDB_API_KEY` environment variable. |
 | `--art {logo,icon,cover}` | Which SteamGridDB picture to show. Default: `logo`. |
 | `--tmdb-key KEY` | TMDB API key or read access token, for Blu-ray posters. Can also be set with `TMDB_API_KEY`. |
-| `--no-system-info` | Don't show the firmware, exploit and HEN. |
-| `--exploit NAME` | The exploit you jailbroke with, e.g. `Relapse`. |
-| `--console-info` | Print the firmware, HEN and every process the payload sees, then exit. |
+| `--no-firmware` | Don't show the firmware. |
+| `--show LIST` | What to show with the firmware, comma-separated, e.g. `--show "Relapse,kstuff"`. |
 | `--logo-url URL` | Public web address of the PlayStation logo to show. |
 | `-v`, `--verbose` | Print debug output. Useful when reporting an issue. |
 
@@ -213,39 +212,23 @@ Without any, the ProsperoEden icon is shown. The timer starts when the game was 
 This needs the payload from this version, and ProsperoEden's data in its usual place
 (`/data/prosperoeden`). Name your files after the game for the right title on Discord.
 
-## Firmware and HEN
+## Firmware and setup
 
-The payload's `SYS` command reports the console's firmware (read from the kernel) and which
-homebrew enabler is running, recognised by the names of the processes each one leaves running
-(their process or thread names):
-
-| HEN | Processes |
-| --- | --- |
-| [etaHEN](https://github.com/etaHEN/etaHEN) | `etaHEN Utility Daemon`, `etaHEN Critical services` |
-| [onionHEN](https://github.com/aydencharles/onionHEN) | `onion_daemon.elf`, `onion_util.elf`, `onion_elfldr.elf` |
-| [kstuff](https://github.com/EchoStretch/kstuff) on its own | `kstuff.elf` (only shown when neither HEN is running, since both start kstuff themselves) |
-
-**The exploit can't be detected.** Exploits such as [Relapse](https://github.com/ntfargo/Relapse-Exploit)
-run in the browser and leave only a payload loader (`elfldr.elf`) behind, the same one other
-exploits leave. So the exploit is a setting: pick or type it in **Exploit** (or `--exploit`).
+The payload's `FW` command reports the console's firmware, read from the kernel. Next to it you can
+show the exploit, HEN and tools you use: tick them in **Show with it** (Relapse, etaHEN, onionHEN,
+kstuff, ShadowMount+) or type others. Nothing is detected; what you pick is what's shown.
 
 They show up in three places:
 
 - On the home-screen card (and the cards for Settings and other system apps), the last line:
-  *Firmware 13.42 · Relapse · etaHEN*, or *Firmware 13.42 · Relapse · kstuff* without a HEN.
-- Up to two buttons on that card: *Relapse · FW 13.42* linking to the exploit's page, and
-  *etaHEN* linking to the HEN's. Discord doesn't show your own buttons to you; other people see
-  them.
-- When hovering over the small logo on every card: *PlayStation 5 · FW 13.42 · Relapse · etaHEN*,
+  *Firmware 13.42 · Relapse · kstuff*.
+- Up to two buttons on that card, for the first picked items that have a page: *Relapse · FW
+  13.42* and *kstuff*. Discord doesn't show your own buttons to you; other people see them.
+- When hovering over the small logo on every card: *PlayStation 5 · FW 13.42 · Relapse · kstuff*,
   or *PS5SX2 · …* and *ProsperoEden · …* on emulator cards.
 
-The firmware and HEN are checked every two minutes, so starting or stopping a HEN shows up on its
-own. HEN versions aren't shown: neither HEN leaves its version anywhere the payload can read.
-Anyone who can see your Discord profile sees all this; turn it off with **Show firmware, exploit
-and HEN** or `--no-system-info`.
-
-If a HEN is running but not shown, `presence5-cli <PS5_IP> --console-info` lists every process the
-payload sees, with the names to look for.
+Anyone who can see your Discord profile sees all this. Untick **Show firmware** (or use
+`--no-firmware`) and pick nothing to show none of it.
 
 ## When the connection drops
 

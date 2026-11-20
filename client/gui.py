@@ -10,12 +10,13 @@ from PySide6.QtCore import QSettings, QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFormLayout, QFrame, QHBoxLayout, QLabel,
-    QLineEdit, QMenu, QPushButton, QSpinBox, QSystemTrayIcon, QVBoxLayout, QWidget,
+    QLineEdit, QListWidget, QListWidgetItem, QMenu, QPushButton, QSpinBox, QSystemTrayIcon,
+    QVBoxLayout, QWidget,
 )
 
 from discord_ipc import default_discord_path
 from artwork import KINDS as ART_KINDS
-from main import MENU_TEXT, PAYLOAD_PORT, PresenceClient
+from main import SETUP_ITEMS, MENU_TEXT, PAYLOAD_PORT, PresenceClient
 
 log = logging.getLogger(__name__)
 
@@ -44,7 +45,7 @@ class Worker(QThread):
 
     def __init__(self, host: str, discord_path: str | None, interval: int,
                  show_menu: bool, sgdb_key: str | None, art_kind: str, logo_url: str | None,
-                 tmdb_key: str | None, show_sysinfo: bool, exploit: str | None):
+                 tmdb_key: str | None, show_firmware: bool, setup: list):
         super().__init__()
         self.host = host
         self.discord_path = discord_path
@@ -54,15 +55,15 @@ class Worker(QThread):
         self.art_kind = art_kind
         self.logo_url = logo_url
         self.tmdb_key = tmdb_key
-        self.show_sysinfo = show_sysinfo
-        self.exploit = exploit
+        self.show_firmware = show_firmware
+        self.setup = setup
 
     def run(self) -> None:
         client = PresenceClient(self.host, PAYLOAD_PORT, self.discord_path,
                                 show_menu=self.show_menu, sgdb_key=self.sgdb_key,
                                 art_kind=self.art_kind, logo_url=self.logo_url,
-                                tmdb_key=self.tmdb_key, show_sysinfo=self.show_sysinfo,
-                                exploit=self.exploit)
+                                tmdb_key=self.tmdb_key, show_firmware=self.show_firmware,
+                                setup=self.setup)
         last_image_url = None
         try:
             while not self.isInterruptionRequested():
@@ -164,22 +165,27 @@ class MainWindow(QWidget):
         self.menu_input = QCheckBox("Show \u201cBrowsing the menu\u201d on the home screen")
         self.menu_input.setChecked(self.settings.value("show_menu", True, bool))
 
-        self.sysinfo_input = QCheckBox("Show firmware, exploit and HEN")
-        self.sysinfo_input.setChecked(self.settings.value("show_sysinfo", True, bool))
-        self.sysinfo_input.setToolTip(
-            "On the home-screen card, with buttons to the exploit's and HEN's pages, and when "
-            "hovering over the small logo on every card. Anyone who sees your profile sees it.")
+        self.firmware_input = QCheckBox("Show firmware")
+        self.firmware_input.setChecked(self.settings.value("show_firmware", True, bool))
+        self.firmware_input.setToolTip(
+            "The console's firmware, on the home-screen card and when hovering over the small "
+            "logo on every card.")
 
-        self.exploit_input = QComboBox()
-        self.exploit_input.setEditable(True)
-        self.exploit_input.addItems(["", "Relapse"])
-        self.exploit_input.setCurrentText(self.settings.value("exploit", "", str))
-        self.exploit_input.lineEdit().setPlaceholderText("None (type or pick one)")
-        self.exploit_input.setToolTip(
-            "The exploit you jailbroke with. It can't be detected: every exploit leaves the same "
-            "payload loader running. etaHEN, onionHEN and kstuff are detected by themselves.")
-        self.sysinfo_input.toggled.connect(self.exploit_input.setEnabled)
-        self.exploit_input.setEnabled(self.sysinfo_input.isChecked())
+        # The exploit, HEN and tools to show with the firmware: tick any.
+        saved = [x for x in self.settings.value("setup", "", str).split(",") if x.strip()]
+        self.setup_input = QListWidget()
+        self.setup_input.setToolTip(
+            "Shown on the home-screen card next to the firmware, with buttons to their pages, "
+            "and when hovering over the small logo on every card. Anyone who sees your "
+            "profile sees them.")
+        for name in SETUP_ITEMS:
+            item = QListWidgetItem(name)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Checked if name in saved else Qt.CheckState.Unchecked)
+            self.setup_input.addItem(item)
+        self.setup_input.setMaximumHeight(self.setup_input.sizeHintForRow(0) * len(SETUP_ITEMS) + 6)
+        self.setup_other = QLineEdit(", ".join(x for x in saved if x not in SETUP_ITEMS))
+        self.setup_other.setPlaceholderText("Others, comma-separated (e.g. BD-JB)")
 
         self.tmdb_input = QLineEdit(self.settings.value("tmdb_key", "", str))
         self.tmdb_input.setEchoMode(QLineEdit.EchoMode.Password)
@@ -218,8 +224,9 @@ class MainWindow(QWidget):
         form.addRow("Poster key", self.tmdb_input)
         form.addRow("Console logo", self.logo_input)
         form.addRow("", self.menu_input)
-        form.addRow("", self.sysinfo_input)
-        form.addRow("Exploit", self.exploit_input)
+        form.addRow("", self.firmware_input)
+        form.addRow("Show with it", self.setup_input)
+        form.addRow("", self.setup_other)
 
         self.error_label = QLabel()
         self.error_label.setStyleSheet(f"color: {RED};")
@@ -370,8 +377,11 @@ class MainWindow(QWidget):
         art_kind = self.art_input.currentData()
         logo_url = self.logo_input.text().strip() or None
         tmdb_key = self.tmdb_input.text().strip() or None
-        show_sysinfo = self.sysinfo_input.isChecked()
-        exploit = self.exploit_input.currentText().strip() or None
+        show_firmware = self.firmware_input.isChecked()
+        setup = [self.setup_input.item(i).text() for i in range(self.setup_input.count())
+                 if self.setup_input.item(i).checkState() == Qt.CheckState.Checked]
+        setup += [x.strip() for x in self.setup_other.text().split(",")
+                  if x.strip() and x.strip() not in setup]
         if logo_url and not logo_url.startswith(("https://", "http://")):
             self.show_error("The console logo must be a web address (https://…).")
             self.logo_input.setFocus()
@@ -385,8 +395,8 @@ class MainWindow(QWidget):
         self.settings.setValue("art_kind", art_kind)
         self.settings.setValue("logo_url", logo_url or "")
         self.settings.setValue("tmdb_key", tmdb_key or "")
-        self.settings.setValue("show_sysinfo", show_sysinfo)
-        self.settings.setValue("exploit", exploit or "")
+        self.settings.setValue("show_firmware", show_firmware)
+        self.settings.setValue("setup", ",".join(setup))
 
         self.error_label.hide()
         self.set_inputs_enabled(False)
@@ -395,7 +405,7 @@ class MainWindow(QWidget):
         self.set_status(self.discord_status, GREY, "Discord: connecting…")
 
         self.worker = Worker(host, discord_path, interval, show_menu, sgdb_key, art_kind, logo_url,
-                             tmdb_key, show_sysinfo, exploit)
+                             tmdb_key, show_firmware, setup)
         self.worker.updated.connect(self.on_updated)
         self.worker.cover_loaded.connect(self.on_cover_loaded)
         self.worker.finished.connect(self.on_worker_finished)
@@ -530,9 +540,8 @@ class MainWindow(QWidget):
     def set_inputs_enabled(self, enabled: bool) -> None:
         for widget in (self.ip_input, self.discord_input, self.interval_input,
                        self.menu_input, self.sgdb_input, self.art_input, self.logo_input,
-                       self.tmdb_input, self.sysinfo_input, self.exploit_input):
+                       self.tmdb_input, self.firmware_input, self.setup_input, self.setup_other):
             widget.setEnabled(enabled)
-        self.exploit_input.setEnabled(enabled and self.sysinfo_input.isChecked())
 
     @staticmethod
     def set_status(label: QLabel, colour: str, text: str) -> None:

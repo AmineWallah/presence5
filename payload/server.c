@@ -16,7 +16,7 @@
 
 #include "disc.h"
 #include "eden.h"
-#include "sysinfo.h"
+#include <ps5/kernel.h>
 
 typedef struct notify_request {
     char useless1[45];
@@ -242,9 +242,11 @@ int main(void) {
                         fclose(f);
                     }
 
-                } else if (strncmp(cmd, "SYS", 3) == 0) {
-                    static char out[32768];
-                    sysinfo(out, sizeof(out), strncmp(cmd, "SYSDEBUG", 8) == 0);
+                } else if (strncmp(cmd, "FW", 2) == 0) {
+                    // The firmware: 0x13420000 is 13.42.
+                    uint32_t fw = kernel_get_fw_version();
+                    char out[32];
+                    snprintf(out, sizeof(out), "FW %x.%02x\n", (fw >> 24) & 0xff, (fw >> 16) & 0xff);
                     send(client, out, strlen(out), MSG_NOSIGNAL);
                 } else if (strncmp(cmd, "EDEN", 4) == 0) {
                     static char out[1024];
