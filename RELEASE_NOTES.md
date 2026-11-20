@@ -1,53 +1,24 @@
-# Presence5 v1.0.0
+# Presence5 v1.0.1
 
-The first full release. Send the new `presence.elf` to the console: the payload has changed a lot
-since v0.1.1-beta.
+A fix for the Linux programs. The payload hasn't changed: keep the `presence.elf` from v1.0.0.
 
-## The card
+## Fixed
 
-- The game's name is the card's title and the text in Discord's member list, with *Playing on
-  PlayStation 5* under it.
-- Game artwork from Discord's own game list, then SteamGridDB (optional key), then the
-  PlayStation Store.
-- *Browsing the menu* on the home screen; Settings, the PlayStation Store and the other system
-  screens are named instead of showing a code.
-- Streaming apps (Netflix, YouTube, Crunchyroll…) show as *Watching*, music apps as *Listening to*.
-- A white-on-black PlayStation logo, or your own with the **Console logo** setting.
-- Optional: the console's firmware, plus the exploit, HEN and tools you tick (Relapse, etaHEN,
-  onionHEN, kstuff, ShadowMount+, or your own), on the home-screen card, in the small logo's hover
-  text and as buttons.
+- **Covers, posters and the PlayStation logo were missing on CachyOS, Arch and other non-Ubuntu Linux systems.** The programs built by GitHub looked for the internet security certificates where Ubuntu keeps them, so every secure lookup failed and the cards fell back to the coloured PlayStation logo. The program now finds the certificates wherever your system keeps them, and carries its own copy as a fallback.
+- When the logo can't be checked from your PC, the card now uses Presence5's own white-on-black logo instead of the coloured one.
+- A warning in the log when secure connections fail, so a problem like this is easy to spot.
 
-## Emulators and homebrew
+Windows wasn't affected.
 
-- **PS5SX2:** the PS2 game being played, with its PS2 cover, switching when you start another game
-  inside the emulator.
-- **ProsperoEden:** the Switch game being played, with its cover, and *Browsing the Switch
-  library* in its menu.
-- Homebrew icons from the PS5 homebrew catalog.
-
-## Blu-ray and DVD
-
-- *Watching* the movie or show, with its official title and poster, *4K Ultra HD* for UHD discs,
-  and the season and disc number for series.
-- Covers from TMDB (optional key), Cinemeta, AniList, TVmaze, iTunes and Wikipedia, with the right
-  season's poster where one exists.
-
-## Reliability
-
-- When the network drops, the payload waits and reopens its connection instead of flooding the
-  screen with "Accept failed" and slowing the console down. It no longer needs to be re-sent
-  afterwards.
-- The client keeps the card through a missed answer and checks less often while the console is
-  off.
-- Sending a new `presence.elf` replaces one that is already running.
+For everything new in v1.0, see the [v1.0.0 release](https://github.com/3SXOPE/presence5/releases/tag/v1.0.0).
 
 ## Files
 
 | File | What it is |
 | --- | --- |
-| `presence.elf` | The payload, for the PS5 |
+| `presence.elf` | The payload, for the PS5 (same as v1.0.0) |
 | `presence5-linux`, `presence5-linux-cli` | The app and the command-line version for Linux |
 | `presence5-windows.exe`, `presence5-cli.exe` | The same for Windows |
 
-Tested on firmware 13.42 with CachyOS. Discord shows the card only when its desktop app is open and
-activity sharing is on.
+## Credits
+Original project by [AmineWallah](https://github.com/AmineWallah). Changes by 3SXOPE, built with help from [Claude](https://claude.ai) by Anthropic.
