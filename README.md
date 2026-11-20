@@ -143,8 +143,8 @@ on Windows and the Linux ones on Linux.
 | --- | --- | --- |
 | In a game | The game's name, *Playing on PlayStation 5* under it, the game's artwork with a small PlayStation logo, and the time played | Playing *game name* |
 | In a PS2 game in PS5SX2 | The PS2 game's name, *Playing on PlayStation 5*, *PS2 · PS5SX2*, the PS2 cover with a small PS5SX2 icon | Playing *game name* |
-| In a game in ProsperoEden | The game's name, *Playing on PlayStation 5*, *ProsperoEden*, the game's cover with a small ProsperoEden icon | Playing *game name* |
-| In ProsperoEden's library | **ProsperoEden**, *Browsing the library*, the ProsperoEden icon | Playing ProsperoEden |
+| In a game in ProsperoEden | The game's name, *Playing on PlayStation 5*, *Switch · ProsperoEden*, the game's cover with a small ProsperoEden icon | Playing *game name* |
+| In ProsperoEden's library | **ProsperoEden**, *Browsing the Switch library*, the ProsperoEden icon | Playing ProsperoEden |
 | In PS5SX2's menu | **PS5SX2**, *Browsing the PS2 library*, the PS5SX2 icon | Playing PS5SX2 |
 | Watching a Blu-ray | **Watching** the movie or show, its poster, the season and disc for series, *Blu-ray* or *4K Ultra HD*, and the time since the disc started | Watching *title* |
 | In a streaming app (Netflix, YouTube, Crunchyroll…) | **Watching** the app's name and its icon | Watching *app name* |
@@ -194,9 +194,16 @@ ProsperoEden writes itself (its `EDEN` command):
 - `config/prosperoeden.json`, where it saves the file name of the game it last started.
 
 The game's name is the file name without its tags: `Sample Quest [0100ABCD12345000][v0].nsp`
-shows as *Sample Quest*. The cover is looked for by the program ID in the file name, then in
-Discord's game list, SteamGridDB (with a key) and the game's Wikipedia article; without one the
-ProsperoEden icon is shown. The timer starts when the game was started.
+shows as *Sample Quest*. The cover, and the official name Discord shows, come from the first of
+these that knows the game:
+
+1. [Rich Presence U's title database](https://github.com/ninstar/rich-presence-u-db): about 900
+   Switch games with a 512×512 icon each, matched by name (accents and punctuation ignored).
+2. Nintendo of Europe's game search.
+3. The program ID in the file name, Discord's game list, SteamGridDB (with a key), and the game's
+   Wikipedia article.
+
+Without any, the ProsperoEden icon is shown. The timer starts when the game was started.
 
 This needs the payload from this version, and ProsperoEden's data in its usual place
 (`/data/prosperoeden`). Name your files after the game for the right title on Discord.
@@ -326,6 +333,8 @@ them.
   is playing.
 - [ProsperoEden](https://github.com/cualquiercosa327/ProsperoEden) by BlackBearReloaded, whose
   log and settings say which game is running.
+- [Rich Presence U database](https://github.com/ninstar/rich-presence-u-db) by NinStar (ODbL),
+  for Switch game icons.
 - [ps2-covers](https://github.com/xlenore/ps2-covers) by xlenore, for PS2 covers.
 - [ps5-homebrew-catalog](https://github.com/darkxex/ps5-homebrew-catalog) by darkxex, for homebrew
   icons.

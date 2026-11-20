@@ -9,6 +9,7 @@ import logging
 import re
 import urllib.error
 import urllib.parse
+import unicodedata
 import urllib.request
 from dataclasses import dataclass
 from difflib import SequenceMatcher
@@ -273,6 +274,8 @@ _STOP = {"the", "a", "an", "of", "and", "in", "on", "to", "for"}
 def _key(name: str) -> str:
     """For comparing titles: 'Deadpool & Wolverine' == 'DEADPOOL AND WOLVERINE'."""
     name = _unescape(name).casefold().replace("&", " and ")
+    # "Pokémon" == "Pokemon": drop accents
+    name = "".join(c for c in unicodedata.normalize("NFKD", name) if not unicodedata.combining(c))
     name = re.sub(r"[™®©'’`]", "", name)
     name = re.sub(r"[^\w]+", " ", name)
     name = re.sub(r"^(the|a|an) ", "", name.strip())

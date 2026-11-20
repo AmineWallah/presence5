@@ -108,7 +108,8 @@ class PresenceClient:
         self.started_at: int | None = None  # Unix time the game (or menu) started
         self.in_menu = False
         self.misses = 0  # checks in a row the console didn't answer
-        self.eden_covers: dict[str, tuple[str | None, str]] = {}
+        self.eden_covers: dict[str, tuple[str | None, str, str]] = {}
+        self.switch_covers = eden.SwitchCovers()
         self.eden_warned = False
 
     @property
@@ -382,12 +383,23 @@ class PresenceClient:
         self.started_at = since
         self.in_menu = False
 
-    def _eden_cover(self, st: "eden.EdenState") -> tuple[str | None, str]:
-        """(cover URL, where it came from) for a game running in ProsperoEden."""
+    def _eden_cover(self, st: "eden.EdenState") -> tuple[str | None, str, str]:
+        """(cover URL, where it came from, the game's official name) for a game
+        running in ProsperoEden."""
         if st.file in self.eden_covers:
             return self.eden_covers[st.file]
-        art, source = None, "nowhere"
-        if st.program_id:  # the game's own icon, by its program ID
+        art, source, name = None, "nowhere", st.title
+        for label, lookup in (("Rich Presence U", self.switch_covers.rich_presence_u),
+                              ("Nintendo", self.switch_covers.nintendo_eu)):
+            try:
+                found = lookup(st.title)
+            except Exception as e:  # one broken source mustn't stop the others
+                log.debug("%s cover lookup failed: %r", label, e)
+                found = None
+            if found:
+                name, art, source = found[0], found[1], label
+                break
+        if not art and st.program_id:  # the game's own icon, by its program ID
             url = eden.ICON_BY_ID.format(program_id=st.program_id)
             if image_online(url):
                 art, source = url, "its program ID"
@@ -407,23 +419,22 @@ class PresenceClient:
             except Exception as e:
                 log.debug("Wikipedia cover lookup failed: %r", e)
             source = "Wikipedia" if art else source
-        self.eden_covers[st.file] = (art, source)
-        return art, source
+        self.eden_covers[st.file] = (art, source, name)
+        return art, source, name
 
     def _show_eden(self, state: GameState, st: "eden.EdenState") -> None:
         now = int(time.time())
         prev = self.previous_id
         was_eden = (isinstance(prev, tuple) and is_eden(prev[0])) or prev == eden.TITLE_ID
         if st.in_game:
-            cover, source = self._eden_cover(st)
+            cover, source, name = self._eden_cover(st)
             # The game started when ProsperoEden saved it as the last game.
             since = now - st.age if st.age is not None and st.age <= state.elapsed + 5 else \
                 now - (0 if was_eden else state.elapsed)
-            log.info("ProsperoEden game: %s (%s), artwork from %s", st.title,
-                     st.program_id or "no program ID in the file name", source)
-            self.desired = build_emulated_activity(st.title, cover, since, self.console_image,
-                                                   eden.APP_NAME, eden.ICON_URL)
-            self.title = TitleInfo(name=st.title, image_url=cover or eden.ICON_URL)
+            log.info("ProsperoEden game: %s (file %r), artwork from %s", name, st.file, source)
+            self.desired = build_emulated_activity(name, cover, since, self.console_image,
+                                                   eden.APP_NAME, eden.ICON_URL, eden.GAME_LABEL)
+            self.title = TitleInfo(name=name, image_url=cover or eden.ICON_URL)
         else:
             since = now - (0 if was_eden else state.elapsed)
             log.info("in ProsperoEden's library")
