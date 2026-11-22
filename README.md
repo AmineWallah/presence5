@@ -1,6 +1,6 @@
 # Presence5
 
-**Version 1.0.1** · [Release notes](RELEASE_NOTES.md)
+**Version 1.1.0** · [Release notes](RELEASE_NOTES.md)
 
 A PlayStation5 payload that works alongside a desktop client to display your game activity on Discord
 through its Rich Presence feature.
@@ -14,7 +14,7 @@ on your PC, asks the payload every few seconds, and passes the result to your lo
 
 ## Setup
 
-Please note that this has been tested on firmware 13.42 and 13.60, CachyOS and Windows 11. I will
+Please note that this has been tested on firmware 13.42, CachyOS and Windows 11. I will
 be more than happy to fix any issues that come up, so feel free to open one.
 
 ### What you will need
@@ -77,9 +77,27 @@ The other settings are optional:
 | Show with it | Tick the exploit, HEN and tools you use (Relapse, etaHEN, onionHEN, kstuff, ShadowMount+), or type others; they're shown next to the firmware. |
 | Console logo | Public web address of the PlayStation logo to show. Leave empty for the project's own (see [The PlayStation logo](#the-playstation-logo)). |
 | Show "Browsing the menu" | When ticked, Discord shows *Playing PlayStation 5 / Browsing the menu* while you are on the home screen. Untick it to show nothing there. |
+| Open presence5 when I log in | Opens the app hidden in the tray every time you log in to your PC. See [Starting by itself](#starting-by-itself). |
+| Start sharing as soon as presence5 opens | Presses **Start** for you, with the settings above. |
 
 Closing the window sends the client to the system tray, where it keeps running. Click the tray
 icon to bring the window back, or right-click it and choose **Quit** to exit.
+
+#### Starting by itself
+
+Tick both **Startup** options and presence5 runs without you opening it: when you log in to your
+PC it opens hidden in the tray and starts sharing. If the PS5 or Discord isn't on yet, it keeps
+waiting for them.
+
+- **Linux:** adds `presence5.desktop` to `~/.config/autostart`, which KDE, GNOME, Xfce, Cinnamon
+  and other desktops open at login. It shows up in your desktop's autostart settings.
+- **Windows:** adds presence5 to your startup apps (Task Manager › Startup apps, or Settings ›
+  Apps › Startup), for your account only. No administrator rights needed.
+
+Put the program somewhere it will stay (not a folder you clean out, like Downloads) before you
+tick the option: the entry points to the file where it is. If you move it or download a new
+version, open it once and the entry is updated. Untick the option to remove the entry.
+
 
 #### CLI
 
@@ -386,6 +404,7 @@ repository with Presence5 and its logo; see [its README](payload-manager/README.
   [AniList](https://anilist.co), [TVmaze](https://www.tvmaze.com) and Wikipedia.
 - Fallback PlayStation logo from [dashboard-icons](https://github.com/homarr-labs/dashboard-icons)
   (Apache 2.0).
+  - Built with help from [Claude](https://claude.ai) by Anthropic.
 
 ## License
 
