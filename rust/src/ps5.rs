@@ -123,3 +123,84 @@ pub fn fetch_firmware(host: &str, port: u16) -> Result<Option<String>, Unreachab
     }
     Ok(None)
 }
+
+/// Like fetch_raw, but the answer as bytes (for the icon's PNG).
+fn fetch_bytes(host: &str, command: &str, port: u16, timeout: f64) -> Result<Vec<u8>, Unreachable> {
+    let mut stream = connect(host, port, timeout)?;
+    stream.write_all(format!("{command}\n").as_bytes()).map_err(|_| Unreachable)?;
+    let mut data = Vec::new();
+    stream.read_to_end(&mut data).map_err(|_| Unreachable)?;
+    Ok(data)
+}
+
+/// The lines after the state line, as (key, rest) pairs.
+fn reply_lines(data: &str) -> impl Iterator<Item = (&str, &str)> {
+    data.lines().skip(1).map(|line| line.split_once(' ').unwrap_or((line, "")))
+}
+
+/// The title's icon file on the console, as "size-modified", to notice when it
+/// changes. Ok(None) when the console has no icon for it, or the payload is too
+/// old to say.
+pub fn fetch_icon_info(host: &str, port: u16, title_id: &str) -> Result<Option<String>, Unreachable> {
+    let data = fetch_raw(host, &format!("ICONINFO {title_id}"), port, 5.0)?;
+    for (key, rest) in reply_lines(&data) {
+        if key == "ICON" && rest.trim() != "NONE" {
+            let mut parts = rest.split_whitespace();
+            if let (Some(size), Some(modified)) = (parts.next(), parts.next()) {
+                return Ok(Some(format!("{size}-{modified}")));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The title's icon (a PNG) and its "size-modified".
+pub fn fetch_icon(host: &str, port: u16, title_id: &str) -> Result<Option<(Vec<u8>, String)>, Unreachable> {
+    let data = fetch_bytes(host, &format!("ICON {title_id}"), port, 15.0)?;
+    // The state line, then "ICON <size> <modified>", then the PNG.
+    let mut lines = data.splitn(3, |b| *b == b'\n');
+    let (_, header, png) = (lines.next(), lines.next(), lines.next());
+    let (Some(header), Some(png)) = (header, png) else { return Ok(None) };
+    let header = String::from_utf8_lossy(header);
+    let mut parts = header.split_whitespace();
+    if parts.next() != Some("ICON") {
+        return Ok(None);
+    }
+    let (Some(size), Some(modified)) = (parts.next(), parts.next()) else { return Ok(None) };
+    let size: usize = size.parse().unwrap_or(0);
+    if size == 0 || png.len() != size || !png.starts_with(b"\x89PNG") {
+        log::debug!("icon for {title_id}: expected {size} bytes of PNG, got {}", png.len());
+        return Ok(None);
+    }
+    Ok(Some((png.to_vec(), format!("{size}-{modified}"))))
+}
+
+/// What the payload said when asked to upload an icon.
+#[derive(Debug, PartialEq)]
+pub enum ConsoleUpload {
+    /// The address, and how long the host keeps it in seconds (0 = for good).
+    Url(String, i64),
+    /// It tried and couldn't (no icon, no internet, host refused).
+    Failed(String),
+    /// A payload from before the UPLOAD command.
+    Unsupported,
+}
+
+pub fn upload_on_console(host: &str, port: u16, title_id: &str) -> Result<ConsoleUpload, Unreachable> {
+    // Uploading takes the console a few seconds (up to three hosts).
+    let data = fetch_raw(host, &format!("UPLOAD {title_id}"), port, 90.0)?;
+    for (key, rest) in reply_lines(&data) {
+        match key {
+            "URL" => {
+                let mut parts = rest.split_whitespace();
+                if let Some(url) = parts.next().and_then(crate::covers::take_url) {
+                    let ttl = parts.next().and_then(|t| t.parse().ok()).unwrap_or(0);
+                    return Ok(ConsoleUpload::Url(url, ttl));
+                }
+            }
+            "ERROR" => return Ok(ConsoleUpload::Failed(rest.trim().to_string())),
+            _ => {}
+        }
+    }
+    Ok(ConsoleUpload::Unsupported)
+}

@@ -16,8 +16,9 @@
 
 #include "disc.h"
 
-#define PRESENCE5_VERSION "1.0.0"
+#define PRESENCE5_VERSION "1.1.0"
 #include "eden.h"
+#include "upload.h"
 #include <ps5/kernel.h>
 
 typedef struct notify_request {
@@ -47,6 +48,35 @@ static void send_disc_info(int client, bool debug) {
 
 // Another copy of this payload (an older one, say) may still hold the port.
 // Ask it to quit, then try again.
+static void send_icon(int client, const char *title, bool with_data) {
+    char path[160], out[96];
+    struct stat st;
+    if (icon_path(title, path, sizeof(path), &st) != 0) {
+        send(client, "ICON NONE\n", 10, MSG_NOSIGNAL);
+        return;
+    }
+    snprintf(out, sizeof(out), "ICON %lld %lld\n", (long long)st.st_size, (long long)st.st_mtime);
+    send(client, out, strlen(out), MSG_NOSIGNAL);
+    if (!with_data) {
+        return;
+    }
+    // The PNG can be a few hundred KB: give the PC more time to take it.
+    struct timeval limit = {10, 0};
+    setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit));
+    FILE *f = fopen(path, "rb");
+    if (f == NULL) {
+        return;
+    }
+    static char buf[16384];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+        if (send(client, buf, n, MSG_NOSIGNAL) < 0) {
+            break;
+        }
+    }
+    fclose(f);
+}
+
 static int bind_port(int fd, struct sockaddr_in* addr) {
     for (int attempt = 0; attempt < 6; attempt++) {
         if (bind(fd, (struct sockaddr*)addr, sizeof(*addr)) == 0) {
@@ -222,10 +252,14 @@ int main(void) {
         cfd.events = POLLIN;
 
         if (poll(&cfd, 1, 200) > 0 && (cfd.revents & POLLIN)) {
-            char cmd[16];
+            char cmd[64];
             ssize_t n = recv(client, cmd, sizeof(cmd) - 1, 0);
             if (n > 0) {
                 cmd[n] = '\0';
+                cmd[strcspn(cmd, "\r\n")] = '\0';
+                // The title a command is about: "ICON PPSA01444", or the running one.
+                const char *arg = strchr(cmd, ' ');
+                const char *title = (arg != NULL && arg[1] != '\0') ? arg + 1 : current;
                 if (strncmp(cmd, "QUIT", 4) == 0) {
                     running = 0;
 
@@ -253,6 +287,20 @@ int main(void) {
                 } else if (strncmp(cmd, "EDEN", 4) == 0) {
                     static char out[1024];
                     eden_info(out, sizeof(out));
+                    send(client, out, strlen(out), MSG_NOSIGNAL);
+                } else if (strncmp(cmd, "ICONINFO", 8) == 0 || strncmp(cmd, "ICON", 4) == 0) {
+                    // The title's icon on the console: "ICON <size> <modified>" and
+                    // (for ICON) the PNG itself after that line; "ICON NONE" without one.
+                    send_icon(client, title, strncmp(cmd, "ICONINFO", 8) != 0);
+                } else if (strncmp(cmd, "UPLOAD", 6) == 0) {
+                    // Put the title's icon on a public image host: "URL <address> <seconds kept, 0 = for good>".
+                    static char url[512], err[192], out[768];
+                    long ttl = 0;
+                    if (upload_icon(title, url, sizeof(url), &ttl, err, sizeof(err)) == 0) {
+                        snprintf(out, sizeof(out), "URL %s %ld\n", url, ttl);
+                    } else {
+                        snprintf(out, sizeof(out), "ERROR %s\n", err);
+                    }
                     send(client, out, strlen(out), MSG_NOSIGNAL);
                 } else if (strncmp(cmd, "DISCDEBUG", 9) == 0) {
                     send_disc_info(client, true);

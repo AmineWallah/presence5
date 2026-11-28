@@ -4,6 +4,7 @@
 mod activity;
 mod artwork;
 mod client;
+mod covers;
 mod difflib;
 mod discord_games;
 mod discord_ipc;
@@ -37,13 +38,15 @@ struct Args {
     no_firmware: bool,
     show: String,
     logo_url: Option<String>,
+    upload_covers: bool,
+    forget_covers: bool,
     verbose: bool,
 }
 
 fn usage() -> String {
     "usage: presence5 [-h] [--version] [--poster-test NAME] [--discord PATH] [--interval INTERVAL] [--no-menu]\n                 \
      [--sgdb-key KEY] [--art {logo,icon,cover}] [--tmdb-key KEY] [--no-firmware] [--show LIST]\n                 \
-     [--logo-url URL] [--verbose] [ps5_ip]"
+     [--logo-url URL] [--upload-covers] [--forget-covers] [--verbose] [ps5_ip]"
         .to_string()
 }
 
@@ -67,6 +70,9 @@ Example: --poster-test \"Dexter S5 D1\"\n  \
 --show LIST           What to show with the firmware, comma-separated, e.g. \"Relapse,kstuff\".\n                        \
 Known: {}; anything else is shown as typed\n  \
 --logo-url URL        Public address of the PlayStation logo to show (default: the project's assets/ps-logo.png)\n  \
+--upload-covers       When no cover is found online, put the app's own icon from the console online (catbox.moe)\n                        \
+so Discord can show it. Off unless set.\n  \
+--forget-covers       Forget the remembered covers, so every cover is looked up again\n  \
 --verbose, -v         Enable verbose logging",
         usage(),
         discord_ipc::default_path(),
@@ -93,6 +99,8 @@ fn parse_args() -> Args {
         no_firmware: false,
         show: String::new(),
         logo_url: None,
+        upload_covers: false,
+        forget_covers: false,
         verbose: false,
     };
     let mut items = std::env::args().skip(1);
@@ -137,6 +145,8 @@ fn parse_args() -> Args {
             "--no-firmware" => args.no_firmware = true,
             "--show" => args.show = value("--show"),
             "--logo-url" => args.logo_url = Some(value("--logo-url")),
+            "--upload-covers" => args.upload_covers = true,
+            "--forget-covers" => args.forget_covers = true,
             "--verbose" | "-v" => args.verbose = true,
             s if s.starts_with('-') && s.len() > 1 => fail(&format!("unrecognized arguments: {s}")),
             ip => {
@@ -162,6 +172,15 @@ fn main() {
     let args = parse_args();
     logger::init(args.verbose);
 
+    if args.forget_covers {
+        match covers::CoverCache::forget_all() {
+            Some(path) => println!("forgot the remembered covers ({})", path.display()),
+            None => println!("no remembered covers to forget"),
+        }
+        if args.ps5_ip.is_none() {
+            return;
+        }
+    }
     if let Some(name) = &args.poster_test {
         client::poster_test(name, args.tmdb_key.as_deref());
         return;
@@ -180,6 +199,7 @@ fn main() {
             tmdb_key: args.tmdb_key.clone(),
             show_firmware: !args.no_firmware,
             setup: args.show.split(',').filter(|x| !x.trim().is_empty()).map(String::from).collect(),
+            upload_covers: args.upload_covers,
         },
     );
     loop {

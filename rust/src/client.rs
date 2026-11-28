@@ -3,6 +3,7 @@
 
 use crate::activity::*;
 use crate::artwork;
+use crate::covers::{self, CoverCache, Entry};
 use crate::discord_games::GameList;
 use crate::discord_ipc::{DiscordIpc, APP_ID};
 use crate::eden::{self, fetch_eden, is_eden, EdenState, SwitchCovers};
@@ -89,6 +90,8 @@ pub struct Options {
     pub tmdb_key: Option<String>,
     pub show_firmware: bool,
     pub setup: Vec<String>,
+    /// Put the console's own icon online when no cover is found anywhere.
+    pub upload_covers: bool,
 }
 
 pub struct PresenceClient {
@@ -132,6 +135,9 @@ pub struct PresenceClient {
     eden_covers: HashMap<String, (Option<String>, String, String)>,
     switch_covers: SwitchCovers,
     eden_warned: bool,
+    covers: CoverCache,
+    upload_covers: bool,
+    upload_warned: bool,
 }
 
 #[allow(dead_code)] // some of these are for the settings window
@@ -172,6 +178,9 @@ impl PresenceClient {
             eden_covers: HashMap::new(),
             switch_covers: SwitchCovers::new(),
             eden_warned: false,
+            covers: CoverCache::load(),
+            upload_covers: o.upload_covers,
+            upload_warned: false,
         }
     }
 
@@ -236,39 +245,9 @@ impl PresenceClient {
             source = "metadata service".into();
         }
 
-        // Artwork, by the name found above. The first source with a picture wins.
+        // Artwork, by the name found above.
         if let Some(found) = info.clone() {
-            let (mut art, mut art_source): (Option<String>, Option<String>) = (None, None);
-            // a. Emulators and homebrew: their own icons; the catalog by title ID.
-            if is_ps5sx2(title_id) {
-                (art, art_source) = (Some(ps5sx2::ICON_URL.into()), Some("PS5SX2".into()));
-            } else if is_eden(title_id) {
-                (art, art_source) = (Some(eden::ICON_URL.into()), Some(eden::APP_NAME.into()));
-            } else if let Some((_, icon)) = homebrew_icon(title_id) {
-                (art, art_source) = (Some(icon), Some("homebrew catalog".into()));
-            }
-            // b. Discord's own game list: the icon Discord shows for the game on PC.
-            if art.is_none() {
-                art = self.games.icon_url(&found.name);
-                if art.is_some() {
-                    art_source = Some("Discord".into());
-                }
-            }
-            // c. SteamGridDB, when a key is set.
-            if art.is_none() && self.sgdb_key.is_some() {
-                art = self.sgdb(&found.name);
-                if art.is_some() {
-                    art_source = Some(format!("SteamGridDB {}", self.art_kind));
-                }
-            }
-            // d. The PlayStation Store cover (PS5) or the metadata service's icon (PS4).
-            if art.is_none() {
-                art = match &param {
-                    Some(p) => store_image_for(p),
-                    None => found.image_url.clone(),
-                };
-                art_source = art.as_ref().map(|_| "store".into());
-            }
+            let (art, art_source) = self.find_art(title_id, &found, param.as_ref());
             info = Some(TitleInfo { name: found.name, image_url: art });
             source = format!("{source}, artwork from {}", art_source.as_deref().unwrap_or("nowhere"));
         }
@@ -279,6 +258,155 @@ impl PresenceClient {
             Some(i) => log::info!("resolved {title_id} -> {} (from {source})", i.name),
         }
         info
+    }
+
+    /// The artwork settings, remembered with each cover: a cover found without a
+    /// SteamGridDB key is looked up again once one is set.
+    fn art_settings(&self) -> String {
+        format!("sgdb={},{}", self.sgdb_key.is_some(), self.art_kind)
+    }
+
+    /// (cover, where it came from) for a title. Remembered covers first; then
+    /// the sources in order, the first with a picture winning; then, if allowed,
+    /// the console's own icon, uploaded.
+    fn find_art(&mut self, title_id: &str, info: &TitleInfo, param: Option<&Value>) -> (Option<String>, Option<String>) {
+        // Emulators have fixed icons: nothing to look up or remember.
+        if is_ps5sx2(title_id) {
+            return (Some(ps5sx2::ICON_URL.into()), Some("PS5SX2".into()));
+        }
+        if is_eden(title_id) {
+            return (Some(eden::ICON_URL.into()), Some(eden::APP_NAME.into()));
+        }
+        let settings = self.art_settings();
+        let mut search = true;
+        if let Some(e) = self.covers.get(title_id, &settings, now()).cloned() {
+            match &e.url {
+                Some(url) if e.uploaded() => {
+                    // Upload again if the icon on the console changed (an app update).
+                    let current = ps5::fetch_icon_info(&self.host, self.port, title_id).ok().flatten();
+                    let changed = matches!((&current, &e.icon), (Some(now), Some(then)) if now != then);
+                    if changed {
+                        log::info!("the icon for {title_id} changed on the console; uploading it again");
+                    } else if self.covers.still_loads(title_id, url) {
+                        return (Some(url.clone()), Some(format!("{}, remembered", e.source)));
+                    }
+                    search = false;
+                }
+                Some(url) => {
+                    if self.covers.still_loads(title_id, url) {
+                        return (Some(url.clone()), Some(format!("{}, remembered", e.source)));
+                    }
+                }
+                None if !self.upload_covers => {
+                    log::debug!("no cover for {title_id} (remembered from an earlier search)");
+                    return (None, None);
+                }
+                None => search = false, // nothing online: go straight to uploading
+            }
+        }
+
+        let (mut art, mut art_source): (Option<String>, Option<String>) = (None, None);
+        if search {
+            // a. Homebrew: the community catalog's icon, by title ID.
+            if let Some((_, icon)) = homebrew_icon(title_id) {
+                (art, art_source) = (Some(icon), Some("homebrew catalog".into()));
+            }
+            // b. Discord's own game list: the icon Discord shows for the game on PC.
+            if art.is_none() {
+                art = self.games.icon_url(&info.name);
+                if art.is_some() {
+                    art_source = Some("Discord".into());
+                }
+            }
+            // c. SteamGridDB, when a key is set.
+            if art.is_none() && self.sgdb_key.is_some() {
+                art = self.sgdb(&info.name);
+                if art.is_some() {
+                    art_source = Some(format!("SteamGridDB {}", self.art_kind));
+                }
+            }
+            // d. The PlayStation Store cover (PS5) or the metadata service's icon (PS4).
+            if art.is_none() {
+                art = match param {
+                    Some(p) => store_image_for(p),
+                    None => info.image_url.clone(),
+                };
+                if art.is_some() {
+                    art_source = Some("store".into());
+                }
+            }
+            // e. The game's Wikipedia article.
+            if art.is_none() {
+                art = media::wikipedia_game_cover(&info.name);
+                if art.is_some() {
+                    art_source = Some("Wikipedia".into());
+                }
+            }
+            if let Some(url) = &art {
+                let source = art_source.clone().unwrap_or_default();
+                self.covers.put(title_id, Entry { url: Some(url.clone()), source, at: now(), expires: None, icon: None, settings: settings.clone() });
+                return (art, art_source);
+            }
+        }
+
+        // f. The console's own icon, put online (when allowed).
+        if self.upload_covers {
+            if let Some(entry) = self.upload_icon(title_id) {
+                let shown = (entry.url.clone(), Some(entry.source.clone()));
+                self.covers.put(title_id, entry);
+                return shown;
+            }
+            return (None, None); // not remembered: an upload can work next time
+        }
+        self.covers.put(title_id, Entry { url: None, source: "nowhere".into(), at: now(), expires: None, icon: None, settings });
+        (None, None)
+    }
+
+    /// Puts the title's icon from the console online: the payload uploads it
+    /// itself, or, if it can't, sends it here and this PC uploads it.
+    fn upload_icon(&mut self, title_id: &str) -> Option<Entry> {
+        let entry = |url: String, ttl: i64, source: String, icon: Option<String>| Entry {
+            url: Some(url),
+            source,
+            at: now(),
+            expires: (ttl > 0).then(|| now() + ttl),
+            icon,
+            settings: String::new(),
+        };
+        match ps5::upload_on_console(&self.host, self.port, title_id) {
+            Ok(ps5::ConsoleUpload::Url(url, ttl)) => {
+                log::info!("the console uploaded the icon for {title_id}: {url}");
+                let icon = ps5::fetch_icon_info(&self.host, self.port, title_id).ok().flatten();
+                let source = format!("upload to {} by the console", host_of(&url));
+                return Some(entry(url, ttl, source, icon));
+            }
+            Ok(ps5::ConsoleUpload::Failed(why)) if why.starts_with("no icon") => {
+                log::info!("the console has no icon for {title_id}");
+                return None;
+            }
+            Ok(ps5::ConsoleUpload::Failed(why)) => {
+                log::info!("the console couldn't upload the icon for {title_id} ({why}); uploading it from this PC");
+            }
+            Ok(ps5::ConsoleUpload::Unsupported) => {
+                if !self.upload_warned {
+                    log::warn!("this payload can't send icons; send this version's presence.elf to the console");
+                    self.upload_warned = true;
+                }
+                return None;
+            }
+            Err(_) => return None,
+        }
+        let (png, icon) = ps5::fetch_icon(&self.host, self.port, title_id).ok().flatten()?;
+        match covers::upload_png(&png) {
+            Some((url, ttl, host)) => {
+                log::info!("uploaded the icon for {title_id} from this PC: {url}");
+                Some(entry(url, ttl, format!("upload to {host} from this PC"), Some(icon)))
+            }
+            None => {
+                log::warn!("no image host took the icon for {title_id}");
+                None
+            }
+        }
     }
 
     pub fn step(&mut self) {
@@ -744,6 +872,17 @@ impl PresenceClient {
 /// An optional value for the log: "None" or the text in quotes.
 fn shown_opt(v: &Option<String>) -> String {
     v.as_ref().map(|s| crate::logger::repr(s)).unwrap_or_else(|| "None".into())
+}
+
+/// "catbox.moe" from "https://files.catbox.moe/abc.png", for the log.
+fn host_of(url: &str) -> String {
+    let host = url.trim_start_matches("https://").split('/').next().unwrap_or("");
+    match host {
+        "files.catbox.moe" => "catbox.moe".into(),
+        "litter.catbox.moe" => "litterbox".into(),
+        h if h.ends_with("uguu.se") => "uguu.se".into(),
+        h => h.into(),
+    }
 }
 
 fn truncate(s: &str, max: usize) -> String {
