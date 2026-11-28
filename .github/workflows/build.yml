@@ -1,0 +1,88 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest supported Ubuntu, so the Linux binaries also run on
+          # distros with an older glibc than the build machine's.
+          - os: linux
+            runner: ubuntu-22.04
+            exe: ""
+          - os: windows
+            runner: windows-latest
+            exe: ".exe"
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Build GUI
+        run: >
+          uv run pyinstaller --onefile --windowed --noconfirm
+          --name presence5-${{ matrix.os }}-gui
+          --distpath client/dist --workpath client/build --specpath client/build
+          client/gui.py
+
+      - name: Build CLI
+        run: >
+          uv run pyinstaller --onefile --noconfirm
+          --name presence5-${{ matrix.os }}-cli
+          --distpath client/dist --workpath client/build --specpath client/build
+          client/main.py
+
+      - name: Smoke test CLI
+        run: ./client/dist/presence5-${{ matrix.os }}-cli${{ matrix.exe }} --help
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: presence5-${{ matrix.os }}
+          path: client/dist/*
+          if-no-files-found: error
+
+  release:
+    name: Draft release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      # A draft, so the payload can be attached and the notes written before
+      # it goes public.
+      - uses: softprops/action-gh-release@v3
+        with:
+          draft: true
+          prerelease: ${{ contains(github.ref_name, 'beta') }}
+          generate_release_notes: true
+          files: dist/*

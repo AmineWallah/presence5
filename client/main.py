@@ -1,5 +1,5 @@
 from ps5 import fetch_state, GameState, ConsoleUnreachable, fetch_param
-from titles import TitleInfo, title_from_param, lookup_ps4_title
+from titles import TitleInfo, title_from_param, lookup_ps4_title, lookup_patch_site
 from discord_ipc import DiscordIPC, DiscordUnavailable, APP_ID, default_discord_path
 import time
 import logging
@@ -54,6 +54,19 @@ class PresenceClient:
             log.debug("no param.json for %s, trying the metadata service", title_id)
             info = lookup_ps4_title(title_id)
             source = "metadata service"
+
+        # 3. PROSPEROPatches (PS5) / ORBISPatches (PS4), for a name or cover the
+        #    Sony services did not give.
+        if info is None or info.image_url is None:
+            log.debug("no %s for %s, trying the patch sites", "cover" if info else "title info", title_id)
+            fallback = lookup_patch_site(title_id)
+            if fallback is not None:
+                if info is None:
+                    info = fallback
+                    source = "patch site"
+                elif fallback.image_url:
+                    info.image_url = fallback.image_url
+                    source += ", cover from patch site"
 
         self.title_cache[title_id] = info
 

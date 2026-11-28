@@ -58,8 +58,8 @@ Settings > Activity Privacy.
 
 | System | How to start it |
 | --- | --- |
-| Linux | `chmod +x presence5-linux`, then `./presence5-linux` |
-| Windows | Double-click `presence5-windows.exe` |
+| Linux | `chmod +x presence5-linux-gui`, then `./presence5-linux-gui` |
+| Windows | Double-click `presence5-windows-gui.exe` |
 
 Enter your PS5's IP address and press **Start**. The game you are playing shows up in the window
 and on your Discord profile within a few seconds.
@@ -75,7 +75,7 @@ chmod +x presence5-linux-cli
 ./presence5-linux-cli <PS5_IP>
 
 # Windows
-presence5-cli.exe <PS5_IP>
+presence5-windows-cli.exe <PS5_IP>
 ```
 
 | Option | Description |
@@ -114,13 +114,14 @@ uv sync
 uv run client/gui.py
 uv run client/main.py <PS5_IP>
 
-# Build standalone executables into dist/
-uv run pyinstaller --onefile --windowed --name presence5 client/gui.py
-uv run pyinstaller --onefile --name presence5-cli client/main.py
+# Build standalone executables into client/dist/ (use "windows" in the names on Windows)
+uv run pyinstaller --onefile --windowed --name presence5-linux-gui --distpath client/dist --workpath client/build --specpath client/build client/gui.py
+uv run pyinstaller --onefile --name presence5-linux-cli --distpath client/dist --workpath client/build --specpath client/build client/main.py
 ```
 
 Executables are built for the system you run the build on, so the Windows ones have to be built
-on Windows and the Linux ones on Linux.
+on Windows and the Linux ones on Linux. GitHub Actions does both on every push: the binaries are
+attached to each run, and pushing a `v*` tag also creates a draft release with all four of them.
 
 ## How the titles are resolved
 
@@ -132,11 +133,14 @@ that into a name and a cover image by trying these sources in order:
    content ID found in it.
 2. **Sony's title metadata service, looked up by title ID.** This covers PS4 games, which have no
    `param.json`.
-3. **The title ID on its own,** if neither of the above returns anything.
+3. **[PROSPEROPatches](https://prosperopatches.com/) (PS5) or [ORBISPatches](https://orbispatches.com/)
+   (PS4), looked up by title ID.** Used for whatever the first two left out, such as a game whose
+   store page has no cover. Only the title ID is sent.
+4. **The title ID on its own,** if none of the above returns anything.
 
 Results are remembered while the client is running, so each game is only looked up once.
 
-The two Sony services used here are not officially documented. If they change, names or covers
+None of these services are officially documented. If they change, names or covers
 may stop appearing until the client is updated. Game detection and the timer do not depend on
 them.
 
@@ -147,6 +151,8 @@ them.
 - [etaHEN](https://github.com/etaHEN/etaHEN) by LightningMods, whose Discord RPC server this
   payload's game detection is based on.
 - [PS5 Payload Manager](https://github.com/itsPLK/ps5-payload-manager) by itsPLK.
+- [PROSPEROPatches](https://prosperopatches.com/) and [ORBISPatches](https://orbispatches.com/),
+  used as a fallback for game names and covers.
 
 ## License
 
