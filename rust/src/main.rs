@@ -79,7 +79,7 @@ so Discord can show it. Off unless set.\n  \
 --forget-covers       Forget the remembered covers, so every cover is looked up again\n  \
 --app-cover TITLEID=SOURCE\n                        Always take this app's cover from SOURCE: {} or an https:// address\n                        \
 of a picture. Saved; auto goes back to the usual order. Example: --app-cover PPSA99059=console\n  \
---app-kind TITLEID=KIND\n                        game (shown as Playing) or app (shown as Browsing), or auto. Saved.\n  \
+--app-kind TITLEID=KIND\n                        game (Playing), app (Browsing), watch (Watching), listen (Listening) or auto. Saved.\n  \
 --app-settings        Show your saved app settings\n  \
 --verbose, -v         Enable verbose logging",
         usage(),

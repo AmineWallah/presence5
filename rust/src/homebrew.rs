@@ -14,8 +14,9 @@ static TITLE_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Z]{4}\d{5}$
 pub struct CatalogApp {
     pub name: String,
     pub icon: Option<String>,
-    /// "app" or "game", as the catalog lists it.
-    pub kind: Option<String>,
+    /// How it's shown: "game", "watch" (video apps), "listen" (music apps) or
+    /// "app" (everything else: tools, emulators, stores...).
+    pub kind: String,
 }
 
 /// The catalog's entry for a title ID, if it lists one.
@@ -39,8 +40,20 @@ pub fn catalog_entry(title_id: &str) -> Option<CatalogApp> {
     Some(CatalogApp {
         name: text("name").unwrap_or_default(),
         icon: text("icon_url").filter(|u| u.starts_with("https://")),
-        kind: text("kind").map(|k| k.to_lowercase()).filter(|k| k == "app" || k == "game"),
+        kind: catalog_kind(text("kind").as_deref(), text("category").as_deref()).to_string(),
     })
+}
+
+/// The catalog's kind ("app", "game", "tool") and category ("video", "music",
+/// "emulators"...) as how the card shows it.
+pub fn catalog_kind(kind: Option<&str>, category: Option<&str>) -> &'static str {
+    let lower = |v: Option<&str>| v.unwrap_or("").to_lowercase();
+    match (lower(kind).as_str(), lower(category).as_str()) {
+        ("game", _) => "game",
+        (_, "video") => "watch",
+        (_, "music") => "listen",
+        _ => "app",
+    }
 }
 
 /// Homebrew is built without Sony's SDK, so its param.json says SDK version 0;
@@ -60,5 +73,16 @@ mod tests {
         assert!(super::is_homebrew_param(&hb));
         assert!(!super::is_homebrew_param(&retail));
         assert!(!super::is_homebrew_param(&serde_json::json!({})), "unknown: not called homebrew");
+    }
+
+    #[test]
+    fn kinds() {
+        use super::catalog_kind;
+        assert_eq!(catalog_kind(Some("game"), Some("pc-ports")), "game");
+        assert_eq!(catalog_kind(Some("app"), Some("video")), "watch");
+        assert_eq!(catalog_kind(Some("app"), Some("music")), "listen");
+        assert_eq!(catalog_kind(Some("tool"), Some("utilities")), "app");
+        assert_eq!(catalog_kind(Some("app"), Some("emulators")), "app");
+        assert_eq!(catalog_kind(None, None), "app");
     }
 }

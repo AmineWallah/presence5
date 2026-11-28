@@ -276,10 +276,10 @@ impl PresenceClient {
     }
 
     /// The artwork settings, remembered with each cover: a cover found without a
-    /// SteamGridDB key is looked up again once one is set. "v2": covers found
-    /// before homebrew was told apart are looked up again.
+    /// SteamGridDB key is looked up again once one is set. "v3": covers found
+    /// before homebrew and its kinds were told apart are looked up again.
     fn art_settings(&self) -> String {
-        format!("v2,sgdb={},{}", self.sgdb_key.is_some(), self.art_kind)
+        format!("v3,sgdb={},{}", self.sgdb_key.is_some(), self.art_kind)
     }
 
     /// The cover for a title, where it came from, and (for homebrew) "app" or
@@ -327,12 +327,12 @@ impl PresenceClient {
             }
         }
 
-        let mut kind = homebrew.then(|| "app".to_string());
+        let mut kind = homebrew.then(|| homebrew_kind(&info.name));
         if search {
             let mut art = Art::none();
             // a. The homebrew catalog, by title ID (listed = homebrew).
             if let Some(app) = catalog_entry(title_id) {
-                kind = Some(app.kind.clone().unwrap_or_else(|| "app".into()));
+                kind = Some(app.kind.clone());
                 if let Some(icon) = app.icon {
                     art = Art::found(&icon, "homebrew catalog");
                 }
@@ -403,7 +403,7 @@ impl PresenceClient {
 
     /// The cover source you picked for this app (--app-cover).
     fn chosen_art(&mut self, title_id: &str, info: &TitleInfo, param: Option<&Value>, homebrew: bool, choice: &str) -> Art {
-        let kind = homebrew.then(|| "app".to_string());
+        let kind = homebrew.then(|| homebrew_kind(&info.name));
         let mine = |a: Art| Art { source: a.source.map(|s| format!("{s}, your choice")), kind: kind.clone(), ..a };
         if choice.starts_with("https://") {
             return mine(Art::found(choice, "your address"));
@@ -582,6 +582,8 @@ impl PresenceClient {
                         let kind = match (self.kinds.get(&s.title_id).map(String::as_str), &info) {
                             (Some("app"), _) => "use",
                             (Some("game"), _) => "play",
+                            (Some("watch"), _) => "watch",
+                            (Some("listen"), _) => "listen",
                             (_, Some(i)) => app_kind(&i.name),
                             (_, None) => "play",
                         };
@@ -973,7 +975,17 @@ fn shown_opt(v: &Option<String>) -> String {
     v.as_ref().map(|s| crate::logger::repr(s)).unwrap_or_else(|| "None".into())
 }
 
-/// A cover, where it came from, and (for homebrew) "app" or "game".
+/// How unlisted homebrew is shown: a video or music app by its name (like
+/// retail apps: "VLC", "Spotify"), otherwise an app.
+fn homebrew_kind(name: &str) -> String {
+    match app_kind(name) {
+        "watch" => "watch".into(),
+        "listen" => "listen".into(),
+        _ => "app".into(),
+    }
+}
+
+/// A cover, where it came from, and (for homebrew) how it's shown.
 #[derive(Debug, Clone, Default)]
 struct Art {
     url: Option<String>,

@@ -26,7 +26,7 @@ pub struct AppSettings {
     /// One of COVER_SOURCES, or an https:// address of a picture.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cover: Option<String>,
-    /// "game" or "app".
+    /// "game" (Playing), "app" (Browsing), "watch" (Watching) or "listen" (Listening).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
 }
@@ -109,8 +109,8 @@ impl Apps {
                 entry.cover = (value != "auto").then(|| value.to_string());
             }
             "kind" => {
-                if !["auto", "game", "app"].contains(&value) {
-                    return Err(format!("unknown kind '{value}': use game, app or auto"));
+                if !["auto", "game", "app", "watch", "listen"].contains(&value) {
+                    return Err(format!("unknown kind '{value}': use game, app, watch, listen or auto"));
                 }
                 entry.kind = (value != "auto").then(|| value.to_string());
             }
