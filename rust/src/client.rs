@@ -15,7 +15,7 @@ use crate::ps5::{self, fetch_disc, fetch_firmware, fetch_param, fetch_state, Dis
 use crate::ps5sx2::{self, is_ps5sx2, EmuState, EmulatorApi};
 use crate::titles::{lookup_ps4_title, store_image_for, title_from_param, TitleInfo};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 pub const PAYLOAD_PORT: u16 = 8000;
@@ -142,6 +142,8 @@ pub struct PresenceClient {
     apps: Apps,
     /// "game" or "app" for titles where it's known (homebrew, your settings).
     kinds: HashMap<String, String>,
+    /// Pictures already checked with Discord's image proxy this run.
+    discord_checked: HashSet<String>,
 }
 
 #[allow(dead_code)] // some of these are for the settings window
@@ -187,6 +189,7 @@ impl PresenceClient {
             upload_warned: false,
             apps: Apps::load(),
             kinds: HashMap::new(),
+            discord_checked: HashSet::new(),
         }
     }
 
@@ -333,7 +336,7 @@ impl PresenceClient {
             // a. The homebrew catalog, by title ID (listed = homebrew).
             if let Some(app) = catalog_entry(title_id) {
                 kind = Some(app.kind.clone());
-                if let Some(icon) = app.icon {
+                if let Some(icon) = app.icon.filter(|u| !self.covers.failed(u)) {
                     art = Art::found(&icon, "homebrew catalog");
                 }
             }
@@ -366,13 +369,16 @@ impl PresenceClient {
         Art { kind, ..Art::none() }
     }
 
-    /// Discord's game list, SteamGridDB, the Store, Wikipedia: the first with a picture.
+    /// Discord's game list, SteamGridDB, the Store, Wikipedia: the first with a
+    /// picture Discord can load (covers it couldn't are skipped).
     fn retail_art(&mut self, info: &TitleInfo, param: Option<&Value>) -> Art {
-        if let Some(url) = self.games.icon_url(&info.name) {
+        let usable = |covers: &CoverCache, url: Option<String>| url.filter(|u| !covers.failed(u));
+        if let Some(url) = usable(&self.covers, self.games.icon_url(&info.name)) {
             return Art::found(&url, "Discord");
         }
         if self.sgdb_key.is_some() {
-            if let Some(url) = self.sgdb(&info.name) {
+            let found = self.sgdb(&info.name);
+            if let Some(url) = usable(&self.covers, found) {
                 return Art::found(&url, &format!("SteamGridDB {}", self.art_kind));
             }
         }
@@ -381,10 +387,10 @@ impl PresenceClient {
             Some(p) => store_image_for(p),
             None => info.image_url.clone(),
         };
-        if let Some(url) = store {
+        if let Some(url) = usable(&self.covers, store) {
             return Art::found(&url, "store");
         }
-        if let Some(url) = media::wikipedia_game_cover(&info.name) {
+        if let Some(url) = usable(&self.covers, media::wikipedia_game_cover(&info.name)) {
             return Art::found(&url, "Wikipedia");
         }
         Art::none()
@@ -439,6 +445,13 @@ impl PresenceClient {
             }
             _ => Art::none(),
         };
+        let art = match &art.url {
+            Some(u) if self.covers.failed(u) => {
+                log::info!("Discord couldn't load your chosen cover for {}", info.name);
+                Art::none()
+            }
+            _ => art,
+        };
         if art.url.is_none() && choice != "none" {
             log::info!("your chosen cover source ({choice}) has nothing for {}", info.name);
         }
@@ -457,14 +470,16 @@ impl PresenceClient {
             settings: String::new(),
             kind: None,
         };
-        match ps5::upload_on_console(&self.host, self.port, title_id) {
+        // Hosts Discord turned out not to load pictures from are left out.
+        let skip = self.covers.blocked_hosts().to_vec();
+        match ps5::upload_on_console(&self.host, self.port, title_id, &skip) {
             Ok(ps5::ConsoleUpload::Url(url, ttl)) => {
                 log::info!("the console uploaded the icon for {title_id}: {url}");
                 let icon = ps5::fetch_icon_info(&self.host, self.port, title_id).ok().flatten();
-                let source = format!("upload to {} by the console", host_of(&url));
+                let source = format!("upload to {} by the console", covers::upload_host(&url));
                 return Some(entry(url, ttl, source, icon));
             }
-            Ok(ps5::ConsoleUpload::Failed(why)) if why.starts_with("no icon") => {
+            Ok(ps5::ConsoleUpload::Failed(why)) if why.starts_with("no icon") && skip.is_empty() => {
                 log::info!("the console has no icon for {title_id}");
                 return None;
             }
@@ -481,7 +496,7 @@ impl PresenceClient {
             Err(_) => return None,
         }
         let (png, icon) = ps5::fetch_icon(&self.host, self.port, title_id).ok().flatten()?;
-        match covers::upload_png(&png) {
+        match covers::upload_png(&png, &skip) {
             Some((url, ttl, host)) => {
                 log::info!("uploaded the icon for {title_id} from this PC: {url}");
                 Some(entry(url, ttl, format!("upload to {host} from this PC"), Some(icon)))
@@ -679,6 +694,41 @@ impl PresenceClient {
         self.synced = true;
         self.discord_down = false;
         log::debug!("presence {}", if self.desired.is_some() { "updated" } else { "cleared" });
+        self.check_cover_on_discord(activity.as_ref());
+    }
+
+    /// Asks Discord's own image proxy whether it could load the card's
+    /// picture. A picture can load fine in a browser and still never show on
+    /// Discord (its proxy can't fetch from some hosts). When it can't, that
+    /// cover is dropped and the card rebuilt with the next one: another upload
+    /// host for an uploaded icon, the next source for anything else.
+    fn check_cover_on_discord(&mut self, sent: Option<&Value>) {
+        let Some(url) = sent.and_then(|a| a["assets"]["large_image"].as_str()).map(String::from) else { return };
+        if url == self.console_image || self.discord_checked.contains(&url) {
+            return;
+        }
+        // Discord's copy: "mp:external/<signature>/https/host/path".
+        let Some(copy) = self.ipc.last_reply.as_ref().and_then(|r| r["assets"]["large_image"].as_str()) else { return };
+        let Some(path) = copy.strip_prefix("mp:") else { return };
+        let proxy = format!("https://media.discordapp.net/{path}");
+        match http::image_online(&proxy) {
+            Some(true) => {
+                log::debug!("Discord loads {url}");
+                self.discord_checked.insert(url);
+            }
+            Some(false) => {
+                self.discord_checked.insert(url.clone());
+                let shown = self.title.as_ref().map(|t| t.name.clone()).unwrap_or_default();
+                log::warn!("Discord can't load the picture for {shown} ({url}); using the next one");
+                let title_id = self.title_id.clone().unwrap_or_default();
+                self.covers.discord_failed(&title_id, &url);
+                // Rebuild the card on the next check, without that picture.
+                self.title_cache.remove(&title_id);
+                self.eden_covers.retain(|_, c| c.0.as_deref() != Some(url.as_str()));
+                self.previous = Seen::Unset;
+            }
+            None => log::debug!("couldn't ask Discord about {url}; will ask again"),
+        }
     }
 
     fn discord_unavailable(&mut self) {
@@ -820,7 +870,8 @@ impl PresenceClient {
             }
             let found = &self.posters[&cache_key];
             shown = Some(found.as_ref().map(|f| f.title.clone()).unwrap_or_else(|| t.name.clone()));
-            poster_url = found.as_ref().map(|f| f.url.clone());
+            // A poster Discord couldn't load: the PlayStation logo instead.
+            poster_url = found.as_ref().map(|f| f.url.clone()).filter(|u| !self.covers.failed(u));
         }
         let since = now() - state.elapsed;
         let shown = shown.filter(|s| !s.is_empty()).unwrap_or_else(|| fmt.unwrap_or("Blu-ray Disc Player").into());
@@ -846,7 +897,7 @@ impl PresenceClient {
         let since = now() - if was_emulator { 0 } else { state.elapsed };
         if emu.in_game() {
             let title = emu.title.clone().unwrap_or_default();
-            let cover = self.emu.cover_url(emu.serial.as_deref());
+            let cover = self.emu.cover_url(emu.serial.as_deref()).filter(|u| !self.covers.failed(u));
             log::info!("PS2 game: {title} ({})", emu.serial.as_deref().unwrap_or("no serial"));
             self.desired = Some(build_ps2_activity(&title, cover.as_deref(), since, &self.console_image));
             self.title = Some(TitleInfo { name: title, image_url: cover.or(Some(ps5sx2::ICON_URL.into())) });
@@ -879,33 +930,35 @@ impl PresenceClient {
             [("Rich Presence U", SwitchCovers::rich_presence_u), ("Nintendo", SwitchCovers::nintendo_eu)];
         for (label, lookup) in lookups {
             if let Some((found_name, url)) = lookup(&mut self.switch_covers, &title) {
-                (name, art, source) = (found_name, Some(url), label.to_string());
-                break;
+                if !self.covers.failed(&url) {
+                    (name, art, source) = (found_name, Some(url), label.to_string());
+                    break;
+                }
             }
         }
         if art.is_none() {
             if let Some(pid) = &st.program_id {
                 // The game's own icon, by its program ID.
                 let url = eden::ICON_BY_ID.replace("{program_id}", pid);
-                if http::image_online(&url) == Some(true) {
+                if !self.covers.failed(&url) && http::image_online(&url) == Some(true) {
                     (art, source) = (Some(url), "its program ID".into());
                 }
             }
         }
         if art.is_none() {
-            art = self.games.icon_url(&title);
+            art = self.games.icon_url(&title).filter(|u| !self.covers.failed(u));
             if art.is_some() {
                 source = "Discord".into();
             }
         }
         if art.is_none() && self.sgdb_key.is_some() {
-            art = self.sgdb(&title);
+            art = self.sgdb(&title).filter(|u| !self.covers.failed(u));
             if art.is_some() {
                 source = format!("SteamGridDB {}", self.art_kind);
             }
         }
         if art.is_none() {
-            art = media::wikipedia_game_cover(&title);
+            art = media::wikipedia_game_cover(&title).filter(|u| !self.covers.failed(u));
             if art.is_some() {
                 source = "Wikipedia".into();
             }
@@ -999,17 +1052,6 @@ impl Art {
     }
     fn none() -> Art {
         Art::default()
-    }
-}
-
-/// "catbox.moe" from "https://files.catbox.moe/abc.png", for the log.
-fn host_of(url: &str) -> String {
-    let host = url.trim_start_matches("https://").split('/').next().unwrap_or("");
-    match host {
-        "files.catbox.moe" => "catbox.moe".into(),
-        "litter.catbox.moe" => "litterbox".into(),
-        h if h.ends_with("uguu.se") => "uguu.se".into(),
-        h => h.into(),
     }
 }
 

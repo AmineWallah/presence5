@@ -186,9 +186,11 @@ pub enum ConsoleUpload {
     Unsupported,
 }
 
-pub fn upload_on_console(host: &str, port: u16, title_id: &str) -> Result<ConsoleUpload, Unreachable> {
-    // Uploading takes the console a few seconds (up to three hosts).
-    let data = fetch_raw(host, &format!("UPLOAD {title_id}"), port, 90.0)?;
+/// skip: image hosts not to use (ones Discord can't load pictures from).
+pub fn upload_on_console(host: &str, port: u16, title_id: &str, skip: &[String]) -> Result<ConsoleUpload, Unreachable> {
+    let command = if skip.is_empty() { format!("UPLOAD {title_id}") } else { format!("UPLOAD {title_id} {}", skip.join(",")) };
+    // Uploading takes the console a few seconds (up to five hosts).
+    let data = fetch_raw(host, &command, port, 120.0)?;
     for (key, rest) in reply_lines(&data) {
         match key {
             "URL" => {

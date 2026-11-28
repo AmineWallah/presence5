@@ -252,14 +252,25 @@ int main(void) {
         cfd.events = POLLIN;
 
         if (poll(&cfd, 1, 200) > 0 && (cfd.revents & POLLIN)) {
-            char cmd[64];
+            char cmd[192];
             ssize_t n = recv(client, cmd, sizeof(cmd) - 1, 0);
             if (n > 0) {
                 cmd[n] = '\0';
                 cmd[strcspn(cmd, "\r\n")] = '\0';
-                // The title a command is about: "ICON PPSA01444", or the running one.
+                // The title a command is about: "ICON PPSA01444", or the running one;
+                // then anything more ("UPLOAD PPSA01444 catbox.moe,uguu.se").
+                char title_buf[16] = "";
+                const char *more = NULL;
                 const char *arg = strchr(cmd, ' ');
-                const char *title = (arg != NULL && arg[1] != '\0') ? arg + 1 : current;
+                if (arg != NULL && arg[1] != '\0') {
+                    size_t len = strcspn(arg + 1, " ");
+                    if (len < sizeof(title_buf)) {
+                        memcpy(title_buf, arg + 1, len);
+                        title_buf[len] = '\0';
+                    }
+                    more = arg[1 + len] == ' ' ? arg + 2 + len : NULL;
+                }
+                const char *title = title_buf[0] != '\0' ? title_buf : current;
                 if (strncmp(cmd, "QUIT", 4) == 0) {
                     running = 0;
 
@@ -294,9 +305,10 @@ int main(void) {
                     send_icon(client, title, strncmp(cmd, "ICONINFO", 8) != 0);
                 } else if (strncmp(cmd, "UPLOAD", 6) == 0) {
                     // Put the title's icon on a public image host: "URL <address> <seconds kept, 0 = for good>".
+                    // "UPLOAD <title> <hosts to skip>" leaves out hosts Discord can't load from.
                     static char url[512], err[192], out[768];
                     long ttl = 0;
-                    if (upload_icon(title, url, sizeof(url), &ttl, err, sizeof(err)) == 0) {
+                    if (upload_icon(title, more, url, sizeof(url), &ttl, err, sizeof(err)) == 0) {
                         snprintf(out, sizeof(out), "URL %s %ld\n", url, ttl);
                     } else {
                         snprintf(out, sizeof(out), "ERROR %s\n", err);

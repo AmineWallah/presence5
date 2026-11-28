@@ -2,8 +2,10 @@
  *
  * Discord only shows pictures from a public web address, and homebrew apps
  * often have no picture anywhere online. The console has every app's icon, so
- * the payload can put it online itself: catbox.moe keeps files for good, and
- * litterbox (24 hours) and uguu.se (3 hours) are the fallbacks.
+ * the payload can put it online itself. Hosts in order of how long they keep
+ * files: catbox.moe (for good), 0x0.st (about a year for an icon), qu.ax,
+ * litterbox (24 hours), uguu.se (3 hours). The PC app checks that Discord can
+ * load the picture and has the payload skip hosts it can't.
  *
  * HTTPS uses BearSSL with Mozilla's root certificates built in (trust_anchors.c).
  * Runs only when the PC app asks (its UPLOAD command), once per icon. */
@@ -256,8 +258,8 @@ static int plain_url(const char *reply, char *url, size_t cap) {
     return take_url(reply, len, url, cap);
 }
 
-/* uguu.se answers {"success":true,"files":[{"url":"https:\/\/..."}]}. */
-static int uguu_url(const char *reply, char *url, size_t cap) {
+/* Pomf-style hosts (uguu.se, qu.ax) answer {"success":true,"files":[{"url":"https:\/\/..."}]}. */
+static int pomf_url(const char *reply, char *url, size_t cap) {
     const char *p = strstr(reply, "\"url\":\"");
     if (p == NULL) {
         return -1;
@@ -285,12 +287,28 @@ struct host {
 
 static const struct host HOSTS[] = {
     {"catbox.moe", "/user/api.php", {"reqtype", "fileupload", NULL}, "fileToUpload", 0, 0},
+    {"0x0.st", "/", {NULL}, "file", 30L * 24 * 3600, 0},
+    {"qu.ax", "/upload.php", {NULL}, "files[]", 0, 1},
     {"litterbox.catbox.moe", "/resources/internals/api.php", {"reqtype", "fileupload", "time", "24h", NULL},
      "fileToUpload", 24 * 3600, 0},
     {"uguu.se", "/upload", {NULL}, "files[]", 3 * 3600, 1},
 };
 
-int upload_icon(const char *title_id, char *url, size_t url_cap, long *ttl, char *err, size_t err_cap) {
+/* Whether name is in the comma-separated list. */
+static int listed(const char *list, const char *name) {
+    size_t n = strlen(name);
+    for (const char *p = list; p != NULL && *p != '\0';) {
+        const char *end = strchr(p, ',');
+        size_t len = end ? (size_t)(end - p) : strlen(p);
+        if (len == n && strncmp(p, name, n) == 0) {
+            return 1;
+        }
+        p = end ? end + 1 : NULL;
+    }
+    return 0;
+}
+
+int upload_icon(const char *title_id, const char *skip, char *url, size_t url_cap, long *ttl, char *err, size_t err_cap) {
     char path[160];
     struct stat st;
     if (icon_path(title_id, path, sizeof(path), &st) != 0) {
@@ -308,6 +326,9 @@ int upload_icon(const char *title_id, char *url, size_t url_cap, long *ttl, char
     int ok = -1;
     for (size_t i = 0; i < sizeof(HOSTS) / sizeof(HOSTS[0]) && ok != 0; i++) {
         const struct host *h = &HOSTS[i];
+        if (listed(skip, h->name)) {
+            continue;
+        }
         size_t body_len = 0;
         unsigned char *body = form(h->fields, h->file_field, icon, icon_len, &body_len);
         if (body == NULL) {
@@ -317,7 +338,7 @@ int upload_icon(const char *title_id, char *url, size_t url_cap, long *ttl, char
         int status = https_post(h->name, h->path, body, body_len, reply, sizeof(reply), why, sizeof(why));
         free(body);
         if (status >= 200 && status < 300) {
-            ok = h->json ? uguu_url(reply, url, url_cap) : plain_url(reply, url, url_cap);
+            ok = h->json ? pomf_url(reply, url, url_cap) : plain_url(reply, url, url_cap);
             if (ok == 0) {
                 *ttl = h->ttl;
             } else {

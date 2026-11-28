@@ -146,12 +146,15 @@ pub struct DiscordIpc {
     /// The one in use, or the last tried.
     pub path: String,
     stream: Option<Stream>,
+    /// The activity as Discord stored it, from its last answer: its picture
+    /// addresses are Discord's own copies ("mp:external/...").
+    pub last_reply: Option<Value>,
 }
 
 impl DiscordIpc {
     pub fn new(client_id: &str, path: Option<String>) -> Self {
         let path_now = path.clone().unwrap_or_else(default_path);
-        DiscordIpc { client_id: client_id.into(), requested_path: path, path: path_now, stream: None }
+        DiscordIpc { client_id: client_id.into(), requested_path: path, path: path_now, stream: None, last_reply: None }
     }
 
     pub fn connected(&self) -> bool {
@@ -207,6 +210,7 @@ impl DiscordIpc {
             }
             Ok((_, reply)) => {
                 log::debug!("SET_ACTIVITY reply: {reply}");
+                self.last_reply = reply.get("data").cloned();
                 Ok(true)
             }
         }

@@ -10,6 +10,9 @@
 //!   searched for again and again;
 //! - an uploaded icon is kept for as long as the host keeps it (catbox: for
 //!   good), and uploaded again only if the icon on the console changes.
+//!
+//! It also remembers what Discord turned out not to load: image hosts (an
+//! upload there is wasted) and single cover addresses (the next source is used).
 
 use crate::http;
 use serde::{Deserialize, Serialize};
@@ -48,9 +51,35 @@ impl Entry {
     }
 }
 
+/// What's saved in covers.json.
+#[derive(Default, Serialize, Deserialize)]
+struct Saved {
+    #[serde(default)]
+    covers: HashMap<String, Entry>,
+    /// Image hosts Discord doesn't load pictures from.
+    #[serde(default)]
+    discord_blocked_hosts: Vec<String>,
+    /// Cover addresses Discord couldn't load.
+    #[serde(default)]
+    discord_failed: Vec<String>,
+}
+
+/// The saved file; the first version saved the covers alone, without the
+/// "covers" key around them.
+fn parse_saved(data: &[u8]) -> Saved {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(data) else { return Saved::default() };
+    if value.get("covers").is_some() {
+        serde_json::from_value(value).unwrap_or_default()
+    } else {
+        Saved { covers: serde_json::from_value(value).unwrap_or_default(), ..Default::default() }
+    }
+}
+
 pub struct CoverCache {
     path: Option<PathBuf>,
     entries: HashMap<String, Entry>,
+    blocked_hosts: Vec<String>,
+    failed: HashSet<String>,
     /// Covers checked to still load during this run.
     checked: HashSet<String>,
 }
@@ -70,18 +99,21 @@ pub fn cache_dir() -> Option<PathBuf> {
 impl CoverCache {
     pub fn load() -> Self {
         let path = cache_dir().map(|d| d.join("covers.json"));
-        let entries = path
-            .as_ref()
-            .and_then(|p| std::fs::read(p).ok())
-            .and_then(|data| serde_json::from_slice(&data).ok())
-            .unwrap_or_default();
-        CoverCache { path, entries, checked: HashSet::new() }
+        let data = path.as_ref().and_then(|p| std::fs::read(p).ok()).unwrap_or_default();
+        let saved = parse_saved(&data);
+        CoverCache {
+            path,
+            entries: saved.covers,
+            blocked_hosts: saved.discord_blocked_hosts,
+            failed: saved.discord_failed.into_iter().collect(),
+            checked: HashSet::new(),
+        }
     }
 
     /// For tests: a cache that is never written.
     #[cfg(test)]
     pub fn in_memory() -> Self {
-        CoverCache { path: None, entries: HashMap::new(), checked: HashSet::new() }
+        CoverCache { path: None, entries: HashMap::new(), blocked_hosts: Vec::new(), failed: HashSet::new(), checked: HashSet::new() }
     }
 
     pub fn forget_all() -> Option<PathBuf> {
@@ -92,7 +124,10 @@ impl CoverCache {
     fn save(&self) {
         let Some(path) = &self.path else { return };
         let Some(dir) = path.parent() else { return };
-        let Ok(data) = serde_json::to_vec_pretty(&self.entries) else { return };
+        let mut failed: Vec<String> = self.failed.iter().cloned().collect();
+        failed.sort();
+        let saved = Saved { covers: self.entries.clone(), discord_blocked_hosts: self.blocked_hosts.clone(), discord_failed: failed };
+        let Ok(data) = serde_json::to_vec_pretty(&saved) else { return };
         let tmp = path.with_extension("json.tmp");
         // Written next to it and renamed, so a crash never leaves half a file.
         let ok = std::fs::create_dir_all(dir).is_ok() && std::fs::write(&tmp, data).is_ok() && std::fs::rename(&tmp, path).is_ok();
@@ -126,6 +161,32 @@ impl CoverCache {
         if self.entries.remove(title_id).is_some() {
             self.save();
         }
+    }
+
+    /// Image hosts Discord doesn't load from, to skip when uploading.
+    pub fn blocked_hosts(&self) -> &[String] {
+        &self.blocked_hosts
+    }
+
+    /// Whether Discord couldn't load this cover (so the next source is used).
+    pub fn failed(&self, url: &str) -> bool {
+        self.failed.contains(url)
+    }
+
+    /// Discord couldn't load the cover at url: an upload means its host is
+    /// skipped from now on; any other cover means that address is.
+    pub fn discord_failed(&mut self, title_id: &str, url: &str) {
+        let uploaded = self.entries.get(title_id).is_some_and(|e| e.uploaded() && e.url.as_deref() == Some(url));
+        if uploaded {
+            let host = upload_host(url);
+            if !self.blocked_hosts.contains(&host) {
+                self.blocked_hosts.push(host);
+            }
+        } else {
+            self.failed.insert(url.to_string());
+        }
+        self.entries.remove(title_id);
+        self.save();
     }
 
     /// Whether a remembered cover still loads. Checked once per run; when it
@@ -174,6 +235,8 @@ const HOSTS: &[Host] = &[
         ttl: 0,
         json: false,
     },
+    Host { name: "0x0.st", url: "https://0x0.st/", fields: &[], file_field: "file", ttl: 30 * 24 * 3600, json: false },
+    Host { name: "qu.ax", url: "https://qu.ax/upload.php", fields: &[], file_field: "files[]", ttl: 0, json: true },
     Host {
         name: "litterbox.catbox.moe",
         url: "https://litterbox.catbox.moe/resources/internals/api.php",
@@ -213,14 +276,30 @@ pub fn take_url(text: &str) -> Option<String> {
     ok.then(|| text.to_string())
 }
 
-fn uguu_url(reply: &str) -> Option<String> {
+/// The upload host a cover address belongs to, by the name used in HOSTS:
+/// "https://files.catbox.moe/x.png" -> "catbox.moe".
+pub fn upload_host(url: &str) -> String {
+    let domain = url.trim_start_matches("https://").split('/').next().unwrap_or("");
+    match domain {
+        "files.catbox.moe" => "catbox.moe".into(),
+        "litter.catbox.moe" => "litterbox.catbox.moe".into(),
+        d if d.ends_with("uguu.se") => "uguu.se".into(),
+        d if d.ends_with("qu.ax") => "qu.ax".into(),
+        d if d.ends_with("0x0.st") => "0x0.st".into(),
+        d => d.into(),
+    }
+}
+
+/// Pomf-style hosts (uguu.se, qu.ax) answer {"success":true,"files":[{"url":...}]}.
+fn pomf_url(reply: &str) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(reply).ok()?;
     take_url(v.get("files")?.get(0)?.get("url")?.as_str()?)
 }
 
-/// Uploads a PNG; (address, seconds the host keeps it or 0, host name).
-pub fn upload_png(png: &[u8]) -> Option<(String, i64, &'static str)> {
-    for host in HOSTS {
+/// Uploads a PNG, leaving out the hosts in skip; (address, seconds the host
+/// keeps it or 0, host name).
+pub fn upload_png(png: &[u8], skip: &[String]) -> Option<(String, i64, &'static str)> {
+    for host in HOSTS.iter().filter(|h| !skip.iter().any(|s| s == h.name)) {
         let body = form(host.fields, host.file_field, png);
         let content_type = format!("multipart/form-data; boundary={BOUNDARY}");
         let result = http::agent()
@@ -237,7 +316,7 @@ pub fn upload_png(png: &[u8]) -> Option<(String, i64, &'static str)> {
                 continue;
             }
         };
-        let url = if host.json { uguu_url(&reply) } else { take_url(&reply) };
+        let url = if host.json { pomf_url(&reply) } else { take_url(&reply) };
         match url {
             Some(url) => return Some((url, host.ttl, host.name)),
             None => log::debug!("{} gave no address: {:.200}", host.name, reply),
@@ -276,12 +355,38 @@ mod tests {
     }
 
     #[test]
+    fn discord_failures() {
+        let mut c = CoverCache::in_memory();
+        let now = 1_800_000_000;
+        c.entries.insert("UP".into(), entry(Some("https://files.catbox.moe/a.png"), "upload to catbox.moe by the console", now));
+        c.entries.insert("ST".into(), entry(Some("https://store.example/b.png"), "store", now));
+        c.discord_failed("UP", "https://files.catbox.moe/a.png");
+        c.discord_failed("ST", "https://store.example/b.png");
+        assert_eq!(c.blocked_hosts(), ["catbox.moe"], "an upload blocks its host");
+        assert!(c.failed("https://store.example/b.png"), "any other cover blocks its address");
+        assert!(!c.failed("https://files.catbox.moe/a.png"));
+        assert!(c.get("UP", "s", now).is_none() && c.get("ST", "s", now).is_none(), "both looked up again");
+        assert_eq!(upload_host("https://litter.catbox.moe/x.png"), "litterbox.catbox.moe");
+        assert_eq!(upload_host("https://0x0.st/abc.png"), "0x0.st");
+    }
+
+    #[test]
+    fn old_file_format() {
+        let old = br#"{"PPSA1": {"url": null, "source": "nowhere", "at": 1, "settings": "s"}}"#;
+        assert!(parse_saved(old).covers.contains_key("PPSA1"));
+        let new = br#"{"covers": {"PPSA2": {"url": null, "source": "nowhere", "at": 1}}, "discord_blocked_hosts": ["catbox.moe"]}"#;
+        let saved = parse_saved(new);
+        assert!(saved.covers.contains_key("PPSA2"));
+        assert_eq!(saved.discord_blocked_hosts, ["catbox.moe"]);
+    }
+
+    #[test]
     fn addresses() {
         assert_eq!(take_url(" https://files.catbox.moe/ab12cd.png\n").as_deref(), Some("https://files.catbox.moe/ab12cd.png"));
         assert_eq!(take_url("<html>error</html>"), None);
         assert_eq!(take_url("http://insecure/x.png"), None);
         assert_eq!(
-            uguu_url(r#"{"success":true,"files":[{"hash":"x","filename":"a.png","url":"https:\/\/a.uguu.se\/a.png","size":1}]}"#)
+            pomf_url(r#"{"success":true,"files":[{"hash":"x","filename":"a.png","url":"https:\/\/a.uguu.se\/a.png","size":1}]}"#)
                 .as_deref(),
             Some("https://a.uguu.se/a.png")
         );
