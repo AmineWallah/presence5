@@ -157,3 +157,25 @@ pub fn build_emulator_menu_activity(since: i64, console_image: &str, app_name: &
     log::debug!("built emulator menu activity: {activity}");
     activity
 }
+
+/// An app (not a game), shown like the home screen: "PlayStation 5" with
+/// "Browsing BlackBox" under it, the app's icon as the picture.
+pub fn build_app_activity(text: &str, app_name: &str, icon: Option<&str>, since: i64, console_image: &str) -> Value {
+    let assets = match icon {
+        Some(icon) => json!({
+            "large_image": icon, "large_text": app_name,
+            "small_image": console_image, "small_text": CONSOLE_NAME,
+        }),
+        None => json!({"large_image": console_image, "large_text": CONSOLE_NAME}),
+    };
+    let activity = json!({
+        "type": PLAYING,
+        "name": CONSOLE_NAME,
+        "details": text,
+        "status_display_type": SHOW_NAME,
+        "timestamps": {"start": since},
+        "assets": assets,
+    });
+    log::debug!("built app activity: {activity}");
+    activity
+}

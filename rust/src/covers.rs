@@ -37,6 +37,9 @@ pub struct Entry {
     /// The artwork settings it was found with (a SteamGridDB key changes the answer).
     #[serde(default)]
     pub settings: String,
+    /// For homebrew: "app" or "game".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
 }
 
 impl Entry {
@@ -248,7 +251,7 @@ mod tests {
     use super::*;
 
     fn entry(url: Option<&str>, source: &str, at: i64) -> Entry {
-        Entry { url: url.map(String::from), source: source.into(), at, expires: None, icon: None, settings: "s".into() }
+        Entry { url: url.map(String::from), source: source.into(), at, expires: None, icon: None, settings: "s".into(), kind: None }
     }
 
     #[test]

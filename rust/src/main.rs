@@ -2,6 +2,7 @@
 //! This is the command-line version.
 
 mod activity;
+mod apps;
 mod artwork;
 mod client;
 mod covers;
@@ -40,13 +41,16 @@ struct Args {
     logo_url: Option<String>,
     upload_covers: bool,
     forget_covers: bool,
+    app_changes: Vec<(String, String, String)>,
+    show_app_settings: bool,
     verbose: bool,
 }
 
 fn usage() -> String {
     "usage: presence5 [-h] [--version] [--poster-test NAME] [--discord PATH] [--interval INTERVAL] [--no-menu]\n                 \
      [--sgdb-key KEY] [--art {logo,icon,cover}] [--tmdb-key KEY] [--no-firmware] [--show LIST]\n                 \
-     [--logo-url URL] [--upload-covers] [--forget-covers] [--verbose] [ps5_ip]"
+     [--logo-url URL] [--upload-covers] [--forget-covers]\n                 \
+     [--app-cover TITLEID=SOURCE] [--app-kind TITLEID=KIND] [--app-settings] [--verbose] [ps5_ip]"
         .to_string()
 }
 
@@ -73,10 +77,15 @@ Known: {}; anything else is shown as typed\n  \
 --upload-covers       When no cover is found online, put the app's own icon from the console online (catbox.moe)\n                        \
 so Discord can show it. Off unless set.\n  \
 --forget-covers       Forget the remembered covers, so every cover is looked up again\n  \
+--app-cover TITLEID=SOURCE\n                        Always take this app's cover from SOURCE: {} or an https:// address\n                        \
+of a picture. Saved; auto goes back to the usual order. Example: --app-cover PPSA99059=console\n  \
+--app-kind TITLEID=KIND\n                        game (shown as Playing) or app (shown as Browsing), or auto. Saved.\n  \
+--app-settings        Show your saved app settings\n  \
 --verbose, -v         Enable verbose logging",
         usage(),
         discord_ipc::default_path(),
-        known.join(", ")
+        known.join(", "),
+        apps::COVER_SOURCES.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ")
     )
 }
 
@@ -101,6 +110,8 @@ fn parse_args() -> Args {
         logo_url: None,
         upload_covers: false,
         forget_covers: false,
+        app_changes: Vec::new(),
+        show_app_settings: false,
         verbose: false,
     };
     let mut items = std::env::args().skip(1);
@@ -147,6 +158,15 @@ fn parse_args() -> Args {
             "--logo-url" => args.logo_url = Some(value("--logo-url")),
             "--upload-covers" => args.upload_covers = true,
             "--forget-covers" => args.forget_covers = true,
+            "--app-cover" | "--app-kind" => {
+                let what = if name == "--app-cover" { "cover" } else { "kind" };
+                let v = value(&name);
+                let Some((id, choice)) = v.split_once('=') else {
+                    fail(&format!("argument {name}: use TITLEID=VALUE, e.g. PPSA99059={}", if what == "cover" { "console" } else { "app" }))
+                };
+                args.app_changes.push((id.to_string(), what.to_string(), choice.to_string()));
+            }
+            "--app-settings" => args.show_app_settings = true,
             "--verbose" | "-v" => args.verbose = true,
             s if s.starts_with('-') && s.len() > 1 => fail(&format!("unrecognized arguments: {s}")),
             ip => {
@@ -172,6 +192,35 @@ fn main() {
     let args = parse_args();
     logger::init(args.verbose);
 
+    if !args.app_changes.is_empty() || args.show_app_settings {
+        let mut apps = apps::Apps::load();
+        for (id, what, value) in &args.app_changes {
+            if let Err(e) = apps.set(id, what, value) {
+                fail(&e);
+            }
+        }
+        if !args.app_changes.is_empty() {
+            if let Err(e) = apps.save() {
+                fail(&format!("couldn't save your app settings: {e}"));
+            }
+        }
+        let path = apps.path().map(|p| p.display().to_string()).unwrap_or_default();
+        if apps.settings.is_empty() {
+            println!("no app settings (they'd be kept in {path})");
+        } else {
+            println!("your app settings ({path}):");
+            for (id, s) in &apps.settings {
+                println!(
+                    "  {id}  cover: {:<12} kind: {}",
+                    s.cover.as_deref().unwrap_or("auto"),
+                    s.kind.as_deref().unwrap_or("auto")
+                );
+            }
+        }
+        if args.ps5_ip.is_none() {
+            return;
+        }
+    }
     if args.forget_covers {
         match covers::CoverCache::forget_all() {
             Some(path) => println!("forgot the remembered covers ({})", path.display()),
