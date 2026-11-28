@@ -1,0 +1,770 @@
+//! The main loop: ask the console what it is doing, work out the card, keep
+//! Discord in step with it.
+
+use crate::activity::*;
+use crate::artwork;
+use crate::discord_games::GameList;
+use crate::discord_ipc::{DiscordIpc, APP_ID};
+use crate::eden::{self, fetch_eden, is_eden, EdenState, SwitchCovers};
+use crate::homebrew::homebrew_icon;
+use crate::http;
+use crate::media::{self, app_kind, find_poster, system_app, title_of_disc, Poster, DISC_PLAYER};
+use crate::ps5::{self, fetch_disc, fetch_firmware, fetch_param, fetch_state, DiscInfo, GameState};
+use crate::ps5sx2::{self, is_ps5sx2, EmuState, EmulatorApi};
+use crate::titles::{lookup_ps4_title, store_image_for, title_from_param, TitleInfo};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+pub const PAYLOAD_PORT: u16 = 8000;
+
+/// The PlayStation logo Discord shows. Discord can only show pictures from a
+/// public web address; the first of these that loads is used.
+pub const CONSOLE_IMAGES: &[&str] = &[
+    "https://raw.githubusercontent.com/3SXOPE/presence5/main/assets/ps-logo.png",
+    "https://raw.githubusercontent.com/AmineWallah/presence5/main/assets/ps-logo.png",
+    // The same white-on-black look, drawn from the Simple Icons PlayStation mark
+    // by the images.weserv.nl image service.
+    "https://images.weserv.nl/?url=cdn.simpleicons.org/playstation/white&w=360&h=360&fit=contain&cbg=black&bg=black&output=png",
+];
+
+/// Polls to wait for a disc that wasn't readable yet.
+const DISC_RETRIES: u32 = 3;
+/// Seconds between checks while the console is off or offline.
+const UNREACHABLE_MAX_WAIT: f64 = 30.0;
+/// Seconds between asking for the firmware again.
+const FIRMWARE_REFRESH: f64 = 600.0;
+
+/// What the user can choose to show next to the firmware, with a page for a button.
+pub const SETUP_ITEMS: &[(&str, Option<&str>)] = &[
+    ("Relapse", Some("https://github.com/ntfargo/Relapse-Exploit")),
+    ("etaHEN", Some("https://github.com/etaHEN/etaHEN")),
+    ("onionHEN", Some("https://github.com/aydencharles/onionHEN")),
+    ("kstuff", Some("https://github.com/EchoStretch/kstuff")),
+    ("ShadowMount+", None),
+];
+
+fn setup_url(item: &str) -> Option<&'static str> {
+    SETUP_ITEMS.iter().find(|(name, _)| *name == item).and_then(|(_, url)| *url)
+}
+
+pub fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// The first console logo address that serves an image. Discord downloads the
+/// picture itself, so when nothing can be checked from here, the project's own
+/// copy is used rather than a different-looking logo.
+pub fn pick_console_image(custom: Option<&str>) -> String {
+    let candidates: Vec<&str> = custom.into_iter().chain(CONSOLE_IMAGES.iter().copied()).collect();
+    for url in &candidates {
+        let found = http::image_online(url);
+        if found == Some(true) {
+            log::info!("console logo: {url}");
+            return url.to_string();
+        }
+        log::info!("console logo {} at {url}", if found == Some(false) { "not found" } else { "not checked" });
+    }
+    candidates[0].to_string()
+}
+
+/// What the console was doing at the last check, to notice changes.
+#[derive(Debug, Clone, PartialEq)]
+enum Seen {
+    /// Nothing polled yet, so the first answer always counts as a change.
+    Unset,
+    Unreachable,
+    Idle,
+    Title(String),
+    /// Inside an emulator: its title ID and the game (or "menu").
+    Inside(String, String),
+}
+
+pub struct Options {
+    pub discord_path: Option<String>,
+    pub show_menu: bool,
+    pub sgdb_key: Option<String>,
+    pub art_kind: String,
+    pub logo_url: Option<String>,
+    pub tmdb_key: Option<String>,
+    pub show_firmware: bool,
+    pub setup: Vec<String>,
+}
+
+pub struct PresenceClient {
+    host: String,
+    port: u16,
+    show_menu: bool,
+    sgdb_key: Option<String>,
+    art_kind: String,
+    ipc: DiscordIpc,
+    previous: Seen,
+    desired: Option<Value>,
+    synced: bool,
+    discord_down: bool,
+    title_cache: HashMap<String, Option<TitleInfo>>,
+    games: GameList,
+    /// Set false once Discord refuses the "platform" field.
+    platform_ok: bool,
+    /// Set false once Discord refuses buttons.
+    buttons_ok: bool,
+    show_firmware: bool,
+    pub firmware: Option<String>,
+    firmware_at: Option<Instant>,
+    /// The exploit, HEN and tools picked in the settings, e.g. ["Relapse", "kstuff"].
+    setup: Vec<String>,
+    /// Last SteamGridDB problem, for the settings window.
+    pub art_warning: Option<String>,
+    pub console_image: String,
+    tmdb_key: Option<String>,
+    disc_retries: u32,
+    posters: HashMap<(String, Option<i64>), Option<Poster>>,
+    pub menu_text: String,
+    emu: EmulatorApi,
+
+    // What is showing, for the settings window.
+    pub title_id: Option<String>,
+    pub title: Option<TitleInfo>,
+    pub started_at: Option<i64>,
+    pub in_menu: bool,
+    /// Checks in a row the console didn't answer.
+    misses: u32,
+    eden_covers: HashMap<String, (Option<String>, String, String)>,
+    switch_covers: SwitchCovers,
+    eden_warned: bool,
+}
+
+#[allow(dead_code)] // some of these are for the settings window
+impl PresenceClient {
+    pub fn new(host: &str, port: u16, o: Options) -> Self {
+        let console_image = pick_console_image(o.logo_url.as_deref().filter(|u| !u.is_empty()));
+        PresenceClient {
+            host: host.into(),
+            port,
+            show_menu: o.show_menu,
+            sgdb_key: o.sgdb_key.filter(|k| !k.is_empty()),
+            art_kind: o.art_kind,
+            ipc: DiscordIpc::new(APP_ID, o.discord_path),
+            previous: Seen::Unset,
+            desired: None,
+            synced: false,
+            discord_down: false,
+            title_cache: HashMap::new(),
+            games: GameList::new(),
+            platform_ok: true,
+            buttons_ok: true,
+            show_firmware: o.show_firmware,
+            firmware: None,
+            firmware_at: None,
+            setup: o.setup.iter().map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(),
+            art_warning: None,
+            console_image,
+            tmdb_key: o.tmdb_key.filter(|k| !k.is_empty()),
+            disc_retries: 0,
+            posters: HashMap::new(),
+            menu_text: MENU_TEXT.into(),
+            emu: EmulatorApi::new(host),
+            title_id: None,
+            title: None,
+            started_at: None,
+            in_menu: false,
+            misses: 0,
+            eden_covers: HashMap::new(),
+            switch_covers: SwitchCovers::new(),
+            eden_warned: false,
+        }
+    }
+
+    pub fn console_reachable(&self) -> bool {
+        self.previous != Seen::Unreachable
+    }
+
+    pub fn discord_connected(&self) -> bool {
+        self.ipc.connected()
+    }
+
+    pub fn discord_path(&self) -> &str {
+        &self.ipc.path
+    }
+
+    /// Seconds until the next check. While the console doesn't answer, the
+    /// checks get further apart (up to every 30 s) instead of hammering it.
+    pub fn wait_time(&self, interval: f64) -> f64 {
+        if self.misses <= 1 {
+            return interval;
+        }
+        let factor = 2f64.powi((self.misses - 1).min(4) as i32);
+        UNREACHABLE_MAX_WAIT.min(interval.max(interval * factor))
+    }
+
+    fn sgdb(&mut self, name: &str) -> Option<String> {
+        let key = self.sgdb_key.clone()?;
+        match artwork::find_artwork(name, &key, &self.art_kind) {
+            Ok(found) => {
+                self.art_warning = None;
+                found
+            }
+            Err(e) => {
+                log::warn!("{e}; using the store cover instead");
+                self.art_warning = Some(e.to_string());
+                None
+            }
+        }
+    }
+
+    fn resolve_title(&mut self, title_id: &str) -> Option<TitleInfo> {
+        if let Some(cached) = self.title_cache.get(title_id) {
+            log::debug!("title cache hit for {title_id}");
+            return cached.clone();
+        }
+
+        // 1. The game's own param.json, from the console (PS5 titles, homebrew).
+        let param = match fetch_param(&self.host, self.port) {
+            Ok(p) => p,
+            Err(_) => {
+                log::warn!("could not fetch title info for {title_id}, console unreachable");
+                return None;
+            }
+        };
+        let mut info = param.as_ref().and_then(title_from_param).map(|name| TitleInfo { name, image_url: None });
+        let mut source = "param.json".to_string();
+
+        // 2. Sony's title metadata service (PS4 titles, which have no param.json).
+        if info.is_none() {
+            log::debug!("no param.json for {title_id}, trying the metadata service");
+            info = lookup_ps4_title(title_id);
+            source = "metadata service".into();
+        }
+
+        // Artwork, by the name found above. The first source with a picture wins.
+        if let Some(found) = info.clone() {
+            let (mut art, mut art_source): (Option<String>, Option<String>) = (None, None);
+            // a. Emulators and homebrew: their own icons; the catalog by title ID.
+            if is_ps5sx2(title_id) {
+                (art, art_source) = (Some(ps5sx2::ICON_URL.into()), Some("PS5SX2".into()));
+            } else if is_eden(title_id) {
+                (art, art_source) = (Some(eden::ICON_URL.into()), Some(eden::APP_NAME.into()));
+            } else if let Some((_, icon)) = homebrew_icon(title_id) {
+                (art, art_source) = (Some(icon), Some("homebrew catalog".into()));
+            }
+            // b. Discord's own game list: the icon Discord shows for the game on PC.
+            if art.is_none() {
+                art = self.games.icon_url(&found.name);
+                if art.is_some() {
+                    art_source = Some("Discord".into());
+                }
+            }
+            // c. SteamGridDB, when a key is set.
+            if art.is_none() && self.sgdb_key.is_some() {
+                art = self.sgdb(&found.name);
+                if art.is_some() {
+                    art_source = Some(format!("SteamGridDB {}", self.art_kind));
+                }
+            }
+            // d. The PlayStation Store cover (PS5) or the metadata service's icon (PS4).
+            if art.is_none() {
+                art = match &param {
+                    Some(p) => store_image_for(p),
+                    None => found.image_url.clone(),
+                };
+                art_source = art.as_ref().map(|_| "store".into());
+            }
+            info = Some(TitleInfo { name: found.name, image_url: art });
+            source = format!("{source}, artwork from {}", art_source.as_deref().unwrap_or("nowhere"));
+        }
+
+        self.title_cache.insert(title_id.into(), info.clone());
+        match &info {
+            None => log::info!("no title info for {title_id}, using the title ID"),
+            Some(i) => log::info!("resolved {title_id} -> {} (from {source})", i.name),
+        }
+        info
+    }
+
+    pub fn step(&mut self) {
+        // 1. What is the console doing?
+        if let Err(ps5::Unreachable) = self.poll_console() {
+            self.misses += 1;
+            // One missed answer (a Wi-Fi blip, a busy console) keeps the card as it is.
+            if self.misses >= 2 {
+                if self.previous != Seen::Unreachable {
+                    log::warn!(
+                        "console unreachable at {}:{}, clearing presence; will keep checking, less often",
+                        self.host,
+                        self.port
+                    );
+                    self.desired = None;
+                    self.synced = false;
+                    self.clear_game();
+                }
+                self.previous = Seen::Unreachable;
+            }
+        }
+
+        // 2. Did Discord go away while nothing else changed?
+        if self.synced && !self.ipc.is_alive() {
+            log::warn!("lost the connection to Discord");
+            self.ipc.close();
+            self.synced = false;
+        }
+
+        // 3. Bring Discord in line with what should be showing.
+        if !self.synced {
+            self.sync_discord();
+        }
+    }
+
+    fn poll_console(&mut self) -> Result<(), ps5::Unreachable> {
+        let state = fetch_state(&self.host, self.port)?;
+        if self.misses > 0 {
+            log::info!("console is answering again");
+            self.firmware_at = None; // it may have been restarted: ask again
+        }
+        self.misses = 0;
+        self.refresh_firmware();
+
+        let mut current = match &state {
+            Some(s) => Seen::Title(s.title_id.clone()),
+            None => Seen::Idle,
+        };
+        let mut emu = None;
+        let mut eden_state = None;
+        if let Some(s) = &state {
+            if is_ps5sx2(&s.title_id) {
+                // Inside PS5SX2 the PS2 game can change without the title ID changing.
+                emu = self.emu.state();
+                if let Some(e) = &emu {
+                    let inside = e.serial.clone().or(e.title.clone()).unwrap_or_else(|| "menu".into());
+                    current = Seen::Inside(s.title_id.clone(), inside);
+                }
+            }
+            if is_eden(&s.title_id) {
+                // The same for ProsperoEden; the payload reads what it is doing.
+                eden_state = fetch_eden(&self.host, self.port)?;
+                match &eden_state {
+                    Some(e) => {
+                        let inside = if e.in_game { e.file.clone().unwrap_or_default() } else { "menu".into() };
+                        current = Seen::Inside(s.title_id.clone(), inside);
+                    }
+                    None if !self.eden_warned => {
+                        log::warn!(
+                            "the payload can't tell what ProsperoEden is playing: send this version's presence.elf to the console"
+                        );
+                        self.eden_warned = true;
+                    }
+                    None => {}
+                }
+            }
+        }
+
+        if current != self.previous {
+            self.disc_retries = 0;
+            match (&state, emu, eden_state) {
+                (Some(s), Some(e), _) => self.show_emulator(s, &e),
+                (Some(s), None, Some(e)) => self.show_eden(s, &e),
+                (Some(s), None, None) => {
+                    if let Some((kind, text)) = system_app(&s.title_id) {
+                        self.show_system(s, kind, text);
+                    } else {
+                        let info = self.resolve_title(&s.title_id);
+                        let kind = info.as_ref().map(|i| app_kind(&i.name)).unwrap_or("play");
+                        log::info!(
+                            "{} started: {} ({}, elapsed {}s)",
+                            if kind == "play" { "game" } else { "app" },
+                            info.as_ref().map(|i| i.name.as_str()).unwrap_or(&s.title_id),
+                            s.title_id,
+                            s.elapsed
+                        );
+                        let activity = build_activity(s, info.as_ref(), &self.console_image, kind, now());
+                        self.started_at = activity["timestamps"]["start"].as_i64();
+                        self.desired = Some(activity);
+                        self.title_id = Some(s.title_id.clone());
+                        self.title = info;
+                        self.in_menu = false;
+                    }
+                }
+                (None, _, _) => {
+                    self.clear_game();
+                    if self.show_menu {
+                        log::info!("console on the home screen");
+                        let since = now();
+                        self.desired = Some(build_menu_activity(since, &self.console_image, MENU_TEXT));
+                        self.started_at = Some(since);
+                        self.in_menu = true;
+                        self.menu_text = MENU_TEXT.into();
+                    } else {
+                        log::info!("console idle, clearing presence");
+                        self.desired = None;
+                    }
+                }
+            }
+            self.synced = false;
+            self.previous = current;
+        } else if self.disc_retries > 0 {
+            if let Some(s) = state.as_ref().filter(|s| s.title_id == DISC_PLAYER) {
+                // The disc wasn't readable a moment ago; the drive may still be spinning up.
+                self.show_disc(s);
+                self.synced = false;
+            }
+        }
+        Ok(())
+    }
+
+    fn sync_discord(&mut self) {
+        if !self.ipc.connected() {
+            if self.ipc.connect().is_err() {
+                self.discord_unavailable();
+                return;
+            }
+            log::info!("connected to Discord at {}", self.ipc.path);
+        }
+        let mut activity = self.with_setup(self.desired.as_ref());
+        if let Some(Value::Object(a)) = activity.as_mut() {
+            if !self.platform_ok {
+                a.remove("platform");
+            }
+            if !self.buttons_ok {
+                a.remove("buttons");
+            }
+        }
+        let accepted = match self.ipc.set_activity(activity.as_ref()) {
+            Ok(a) => a,
+            Err(_) => return self.discord_unavailable(),
+        };
+        if let (false, Some(Value::Object(a))) = (accepted, activity.as_mut()) {
+            if a.contains_key("platform") || a.contains_key("buttons") {
+                // Optional fields: drop them for the rest of the run and resend.
+                if a.remove("platform").is_some() {
+                    log::warn!("Discord refused the PlayStation 5 platform tag; sending without it");
+                    self.platform_ok = false;
+                }
+                if a.remove("buttons").is_some() {
+                    log::warn!("Discord refused the button; sending without it");
+                    self.buttons_ok = false;
+                }
+                if self.ipc.set_activity(activity.as_ref()).is_err() {
+                    return self.discord_unavailable();
+                }
+            }
+        }
+        self.synced = true;
+        self.discord_down = false;
+        log::debug!("presence {}", if self.desired.is_some() { "updated" } else { "cleared" });
+    }
+
+    fn discord_unavailable(&mut self) {
+        if !self.discord_down {
+            log::warn!(
+                "Discord is not reachable ({}). Is it running? Will keep retrying.",
+                self.ipc.requested_path.as_deref().unwrap_or("looked in the usual places")
+            );
+        }
+        self.discord_down = true;
+    }
+
+    fn refresh_firmware(&mut self) {
+        if !self.show_firmware || self.firmware_at.is_some_and(|t| t.elapsed().as_secs_f64() < FIRMWARE_REFRESH) {
+            return;
+        }
+        self.firmware_at = Some(Instant::now());
+        let Ok(found) = fetch_firmware(&self.host, self.port) else { return };
+        if found.is_none() && self.firmware.is_none() {
+            log::info!("this payload doesn't report the firmware; send this version's presence.elf");
+        }
+        if found != self.firmware {
+            if let Some(f) = &found {
+                log::info!("console firmware: {f}");
+            }
+            self.firmware = found;
+            self.synced = false; // resend the card with it
+        }
+    }
+
+    /// The card with the firmware and the picked exploit, HEN and tools:
+    /// - home-screen and system-app cards: on the last line, plus buttons (up to
+    ///   two) to the pages of the picked items;
+    /// - every card: when hovering over the small logo (or the PlayStation logo).
+    fn with_setup(&self, activity: Option<&Value>) -> Option<Value> {
+        let firmware = if self.show_firmware { self.firmware.clone() } else { None };
+        let parts = &self.setup;
+        let activity = activity?;
+        if firmware.is_none() && parts.is_empty() {
+            return Some(activity.clone());
+        }
+        let mut summary_parts: Vec<String> = firmware.iter().map(|f| format!("FW {f}")).collect();
+        summary_parts.extend(parts.iter().cloned());
+        let summary = summary_parts.join(" \u{b7} ");
+        let mut activity = activity.clone();
+        let truthy = |v: Option<&Value>| http::truthy(v);
+        {
+            let assets = activity["assets"].as_object_mut().expect("every card has assets");
+            let text_of = |assets: &serde_json::Map<String, Value>, k: &str| {
+                assets.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(CONSOLE_NAME).to_string()
+            };
+            if truthy(assets.get("small_image")) {
+                let text = truncate(&format!("{} \u{b7} {summary}", text_of(assets, "small_text")), 128);
+                assets.insert("small_text".into(), text.into());
+            } else if assets.get("large_image").and_then(Value::as_str) == Some(self.console_image.as_str()) {
+                let text = truncate(&format!("{} \u{b7} {summary}", text_of(assets, "large_text")), 128);
+                assets.insert("large_text".into(), text.into());
+            }
+        }
+        if activity.get("name").and_then(Value::as_str) == Some(CONSOLE_NAME) && activity.get("state").is_none() {
+            let mut line: Vec<String> = firmware.iter().map(|f| format!("Firmware {f}")).collect();
+            line.extend(parts.iter().cloned());
+            activity["state"] = truncate(&line.join(" \u{b7} "), 128).into();
+            let fw = firmware.as_ref().map(|f| format!(" \u{b7} FW {f}")).unwrap_or_default();
+            let mut buttons = Vec::new();
+            for item in parts {
+                if let Some(url) = setup_url(item) {
+                    if buttons.len() < 2 {
+                        let label = if buttons.is_empty() { format!("{item}{fw}") } else { item.clone() };
+                        buttons.push(serde_json::json!({"label": truncate(&label, 32), "url": url}));
+                    }
+                }
+            }
+            if !buttons.is_empty() {
+                activity["buttons"] = Value::Array(buttons);
+            }
+        }
+        Some(activity)
+    }
+
+    /// One of the PS5's own apps: a menu-like screen, or something being watched.
+    fn show_system(&mut self, state: &GameState, kind: &str, text: &str) {
+        self.clear_game();
+        self.title_id = Some(state.title_id.clone());
+        if kind == "menu" {
+            if self.show_menu {
+                log::info!("system app {}: {text}", state.title_id);
+                let since = now() - state.elapsed;
+                self.desired = Some(build_menu_activity(since, &self.console_image, text));
+                self.started_at = Some(since);
+                self.in_menu = true;
+                self.menu_text = text.into();
+            } else {
+                self.desired = None;
+            }
+        } else if state.title_id == DISC_PLAYER {
+            self.show_disc(state);
+        } else {
+            let since = now() - state.elapsed;
+            self.title = Some(TitleInfo { name: text.into(), image_url: None });
+            self.desired = Some(build_watch_activity(text, None, since, &self.console_image, None));
+            self.started_at = Some(since);
+        }
+    }
+
+    /// A movie or TV disc in the Blu-ray player.
+    fn show_disc(&mut self, state: &GameState) {
+        let disc = fetch_disc(&self.host, self.port, log::log_enabled!(log::Level::Debug)).ok().flatten();
+        match &disc {
+            None => log::warn!(
+                "the payload didn't answer the DISC question: send this version's presence.elf to the console"
+            ),
+            Some(d) if d.name.is_none() => log::info!("disc reply: {}", crate::logger::repr(&d.raw)),
+            _ => {}
+        }
+        let unreadable = disc.as_ref().is_none_or(|d| d.kind == "NONE" && d.label.is_none());
+        if unreadable {
+            // Not readable yet, or a payload that predates the DISC command.
+            self.disc_retries = if self.disc_retries >= DISC_RETRIES { 0 } else { self.disc_retries + 1 };
+        } else {
+            self.disc_retries = 0;
+        }
+        let disc = disc.unwrap_or(DiscInfo { kind: "NONE".into(), ..Default::default() });
+
+        let fmt = match disc.kind.as_str() {
+            "BD" if disc.uhd => Some("4K Ultra HD"),
+            "BD" => Some("Blu-ray"),
+            "DVD" => Some("DVD"),
+            _ => None,
+        };
+        log::info!("disc metadata: name {}, label {}", shown_opt(&disc.name), shown_opt(&disc.label));
+        let title = title_of_disc(disc.name.as_deref(), disc.label.as_deref());
+        let (mut shown, mut poster_url) = (None, None);
+        if let Some(t) = &title {
+            let cache_key = (t.name.clone(), t.season);
+            if !self.posters.contains_key(&cache_key) {
+                let found = find_poster(t, self.tmdb_key.as_deref(), None);
+                self.posters.insert(cache_key.clone(), found);
+            }
+            let found = &self.posters[&cache_key];
+            shown = Some(found.as_ref().map(|f| f.title.clone()).unwrap_or_else(|| t.name.clone()));
+            poster_url = found.as_ref().map(|f| f.url.clone());
+        }
+        let since = now() - state.elapsed;
+        let shown = shown.filter(|s| !s.is_empty()).unwrap_or_else(|| fmt.unwrap_or("Blu-ray Disc Player").into());
+        let detail = title.as_ref().map(media::DiscTitle::detail).unwrap_or_default();
+        let line: Vec<&str> = [detail.as_str(), fmt.unwrap_or("")].into_iter().filter(|p| !p.is_empty()).collect();
+        let line = (!line.is_empty()).then(|| line.join(" \u{b7} "));
+        log::info!("disc: {shown} ({})", line.as_deref().unwrap_or("unreadable"));
+        self.desired =
+            Some(build_watch_activity(&shown, poster_url.as_deref(), since, &self.console_image, line.as_deref()));
+        self.title = Some(TitleInfo { name: shown, image_url: poster_url });
+        self.title_id = Some(state.title_id.clone());
+        self.started_at = Some(since);
+        self.in_menu = false;
+    }
+
+    fn show_emulator(&mut self, state: &GameState, emu: &EmuState) {
+        // The clock restarts when the PS2 game changes inside PS5SX2; when PS5SX2
+        // was only just noticed, it runs from when PS5SX2 started.
+        let was_emulator = match &self.previous {
+            Seen::Inside(id, _) | Seen::Title(id) => is_ps5sx2(id),
+            _ => false,
+        };
+        let since = now() - if was_emulator { 0 } else { state.elapsed };
+        if emu.in_game() {
+            let title = emu.title.clone().unwrap_or_default();
+            let cover = self.emu.cover_url(emu.serial.as_deref());
+            log::info!("PS2 game: {title} ({})", emu.serial.as_deref().unwrap_or("no serial"));
+            self.desired = Some(build_ps2_activity(&title, cover.as_deref(), since, &self.console_image));
+            self.title = Some(TitleInfo { name: title, image_url: cover.or(Some(ps5sx2::ICON_URL.into())) });
+        } else {
+            log::info!("in PS5SX2's menu");
+            self.desired = Some(build_emulator_menu_activity(
+                since,
+                &self.console_image,
+                ps5sx2::APP_NAME,
+                ps5sx2::MENU_TEXT,
+                ps5sx2::ICON_URL,
+            ));
+            self.title = Some(TitleInfo { name: ps5sx2::APP_NAME.into(), image_url: Some(ps5sx2::ICON_URL.into()) });
+        }
+        self.title_id = Some(emu.serial.clone().unwrap_or_else(|| state.title_id.clone()));
+        self.started_at = Some(since);
+        self.in_menu = false;
+    }
+
+    /// (cover URL, where it came from, the game's official name) for a game
+    /// running in ProsperoEden.
+    fn eden_cover(&mut self, st: &EdenState) -> (Option<String>, String, String) {
+        let file = st.file.clone().unwrap_or_default();
+        if let Some(found) = self.eden_covers.get(&file) {
+            return found.clone();
+        }
+        let title = st.title.clone().unwrap_or_default();
+        let (mut art, mut source, mut name) = (None, "nowhere".to_string(), title.clone());
+        let lookups: [(&str, fn(&mut SwitchCovers, &str) -> Option<(String, String)>); 2] =
+            [("Rich Presence U", SwitchCovers::rich_presence_u), ("Nintendo", SwitchCovers::nintendo_eu)];
+        for (label, lookup) in lookups {
+            if let Some((found_name, url)) = lookup(&mut self.switch_covers, &title) {
+                (name, art, source) = (found_name, Some(url), label.to_string());
+                break;
+            }
+        }
+        if art.is_none() {
+            if let Some(pid) = &st.program_id {
+                // The game's own icon, by its program ID.
+                let url = eden::ICON_BY_ID.replace("{program_id}", pid);
+                if http::image_online(&url) == Some(true) {
+                    (art, source) = (Some(url), "its program ID".into());
+                }
+            }
+        }
+        if art.is_none() {
+            art = self.games.icon_url(&title);
+            if art.is_some() {
+                source = "Discord".into();
+            }
+        }
+        if art.is_none() && self.sgdb_key.is_some() {
+            art = self.sgdb(&title);
+            if art.is_some() {
+                source = format!("SteamGridDB {}", self.art_kind);
+            }
+        }
+        if art.is_none() {
+            art = media::wikipedia_game_cover(&title);
+            if art.is_some() {
+                source = "Wikipedia".into();
+            }
+        }
+        let result = (art, source, name);
+        self.eden_covers.insert(file, result.clone());
+        result
+    }
+
+    fn show_eden(&mut self, state: &GameState, st: &EdenState) {
+        let now = now();
+        let was_eden = match &self.previous {
+            Seen::Inside(id, _) => is_eden(id),
+            Seen::Title(id) => id == eden::TITLE_ID,
+            _ => false,
+        };
+        let since;
+        if st.in_game {
+            let (cover, source, name) = self.eden_cover(st);
+            // The game started when ProsperoEden saved it as the last game.
+            since = match st.age {
+                Some(age) if age <= state.elapsed + 5 => now - age,
+                _ => now - if was_eden { 0 } else { state.elapsed },
+            };
+            log::info!("ProsperoEden game: {name} (file {}), artwork from {source}", crate::logger::repr(st.file.as_deref().unwrap_or("")));
+            self.desired = Some(build_emulated_activity(
+                &name,
+                cover.as_deref(),
+                since,
+                &self.console_image,
+                eden::APP_NAME,
+                eden::ICON_URL,
+                Some(eden::GAME_LABEL),
+            ));
+            self.title = Some(TitleInfo { name, image_url: cover.or(Some(eden::ICON_URL.into())) });
+        } else {
+            since = now - if was_eden { 0 } else { state.elapsed };
+            log::info!("in ProsperoEden's library");
+            self.desired = Some(build_emulator_menu_activity(
+                since,
+                &self.console_image,
+                eden::APP_NAME,
+                eden::MENU_TEXT,
+                eden::ICON_URL,
+            ));
+            self.title = Some(TitleInfo { name: eden::APP_NAME.into(), image_url: Some(eden::ICON_URL.into()) });
+        }
+        self.title_id = Some(st.program_id.clone().unwrap_or_else(|| state.title_id.clone()));
+        self.started_at = Some(since);
+        self.in_menu = false;
+    }
+
+    fn clear_game(&mut self) {
+        self.title_id = None;
+        self.title = None;
+        self.started_at = None;
+        self.in_menu = false;
+    }
+
+    pub fn close(&mut self) {
+        self.ipc.close();
+    }
+}
+
+/// An optional value for the log: "None" or the text in quotes.
+fn shown_opt(v: &Option<String>) -> String {
+    v.as_ref().map(|s| crate::logger::repr(s)).unwrap_or_else(|| "None".into())
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
+}
+
+/// The disc title test: how a disc name is read and what every poster source
+/// answers for it.
+pub fn poster_test(name: &str, tmdb_key: Option<&str>) {
+    let Some(title) = title_of_disc(Some(name), None) else {
+        println!("{} is a placeholder, not a title", crate::logger::repr(name));
+        return;
+    };
+    let detail = title.detail();
+    println!(
+        "read as: {}  {}",
+        crate::logger::repr(&title.name),
+        if detail.is_empty() { "(no season or disc number)" } else { &detail }
+    );
+    println!("TMDB key: {}", if tmdb_key.is_some() { "set" } else { "not set" });
+    let mut report = Vec::new();
+    find_poster(&title, tmdb_key, Some(&mut report));
+    println!("{}", report.join("\n"));
+}

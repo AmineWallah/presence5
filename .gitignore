@@ -5,3 +5,5 @@ __pycache__/
 client/build/
 client/dist/
 *.spec
+dist/
+build/

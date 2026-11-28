@@ -1,0 +1,189 @@
+//! presence5: shows what your PS5 is playing on your Discord profile.
+//! This is the command-line version.
+
+mod activity;
+mod artwork;
+mod client;
+mod difflib;
+mod discord_games;
+mod discord_ipc;
+mod eden;
+mod homebrew;
+mod http;
+mod logger;
+mod media;
+mod ps5;
+mod ps5sx2;
+mod titles;
+#[cfg(test)]
+mod parity;
+
+use client::{Options, PresenceClient, PAYLOAD_PORT, SETUP_ITEMS};
+use std::net::Ipv4Addr;
+use std::process::exit;
+use std::time::Duration;
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+struct Args {
+    ps5_ip: Option<String>,
+    poster_test: Option<String>,
+    discord: Option<String>,
+    interval: f64,
+    no_menu: bool,
+    sgdb_key: Option<String>,
+    art: String,
+    tmdb_key: Option<String>,
+    no_firmware: bool,
+    show: String,
+    logo_url: Option<String>,
+    verbose: bool,
+}
+
+fn usage() -> String {
+    "usage: presence5 [-h] [--version] [--poster-test NAME] [--discord PATH] [--interval INTERVAL] [--no-menu]\n                 \
+     [--sgdb-key KEY] [--art {logo,icon,cover}] [--tmdb-key KEY] [--no-firmware] [--show LIST]\n                 \
+     [--logo-url URL] [--verbose] [ps5_ip]"
+        .to_string()
+}
+
+fn help() -> String {
+    let known: Vec<&str> = SETUP_ITEMS.iter().map(|(name, _)| *name).collect();
+    format!(
+        "{}\n\nA Discord Rich Presence client for PlayStation 5 game activity display\n\n\
+positional arguments:\n  ps5_ip                Target PS5 IP Address (e.g, 192.168.1.1)\n\n\
+options:\n  -h, --help            show this help message and exit\n  \
+--version             show program's version number and exit\n  \
+--poster-test NAME    Show how a disc name is read and what every poster source answers for it, then exit.\n                        \
+Example: --poster-test \"Dexter S5 D1\"\n  \
+--discord, -d PATH    Path to Discord's IPC socket or pipe, if auto-detection fails\n                        \
+(usually {})\n  \
+--interval, -i INTERVAL\n                        Activity refresh interval in seconds (default: 5)\n  \
+--no-menu             Show nothing on Discord while the console is on the home screen\n  \
+--sgdb-key KEY        SteamGridDB API key, for game artwork (or set SGDB_API_KEY)\n  \
+--art {{logo,icon,cover}}\n                        Which SteamGridDB picture to show (default: logo)\n  \
+--tmdb-key KEY        TMDB API key or read access token, for movie and TV posters (or set TMDB_API_KEY)\n  \
+--no-firmware         Don't show the console's firmware\n  \
+--show LIST           What to show with the firmware, comma-separated, e.g. \"Relapse,kstuff\".\n                        \
+Known: {}; anything else is shown as typed\n  \
+--logo-url URL        Public address of the PlayStation logo to show (default: the project's assets/ps-logo.png)\n  \
+--verbose, -v         Enable verbose logging",
+        usage(),
+        discord_ipc::default_path(),
+        known.join(", ")
+    )
+}
+
+fn fail(message: &str) -> ! {
+    eprintln!("{}\npresence5: error: {message}", usage());
+    exit(2);
+}
+
+fn parse_args() -> Args {
+    let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+    let mut args = Args {
+        ps5_ip: None,
+        poster_test: None,
+        discord: None,
+        interval: 5.0,
+        no_menu: false,
+        sgdb_key: env("SGDB_API_KEY"),
+        art: "logo".into(),
+        tmdb_key: env("TMDB_API_KEY"),
+        no_firmware: false,
+        show: String::new(),
+        logo_url: None,
+        verbose: false,
+    };
+    let mut items = std::env::args().skip(1);
+    while let Some(item) = items.next() {
+        // "--name=value" as well as "--name value".
+        let (name, inline) = match item.split_once('=') {
+            Some((n, v)) if n.starts_with("--") => (n.to_string(), Some(v.to_string())),
+            _ => (item.clone(), None),
+        };
+        let mut value = |what: &str| -> String {
+            inline.clone().or_else(|| items.next()).unwrap_or_else(|| fail(&format!("argument {what}: expected one argument")))
+        };
+        match name.as_str() {
+            "-h" | "--help" => {
+                println!("{}", help());
+                exit(0);
+            }
+            "--version" => {
+                println!("presence5 {VERSION}");
+                exit(0);
+            }
+            "--poster-test" => args.poster_test = Some(value("--poster-test")),
+            "--discord" | "-d" => args.discord = Some(value("--discord/-d")),
+            "--interval" | "-i" => {
+                let v = value("--interval/-i");
+                match v.parse::<f64>() {
+                    Ok(s) if s > 0.0 && s.is_finite() => args.interval = s,
+                    Ok(_) => fail("argument --interval/-i: the interval must be greater than 0."),
+                    Err(_) => fail(&format!("argument --interval/-i: '{v}' is not a number.")),
+                }
+            }
+            "--no-menu" => args.no_menu = true,
+            "--sgdb-key" => args.sgdb_key = Some(value("--sgdb-key")),
+            "--art" => {
+                let v = value("--art");
+                if !artwork::KINDS.contains(&v.as_str()) {
+                    fail(&format!("argument --art: invalid choice: '{v}' (choose from 'logo', 'icon', 'cover')"));
+                }
+                args.art = v;
+            }
+            "--tmdb-key" => args.tmdb_key = Some(value("--tmdb-key")),
+            "--no-firmware" => args.no_firmware = true,
+            "--show" => args.show = value("--show"),
+            "--logo-url" => args.logo_url = Some(value("--logo-url")),
+            "--verbose" | "-v" => args.verbose = true,
+            s if s.starts_with('-') && s.len() > 1 => fail(&format!("unrecognized arguments: {s}")),
+            ip => {
+                if args.ps5_ip.is_some() {
+                    fail(&format!("unrecognized arguments: {ip}"));
+                }
+                if ip.parse::<Ipv4Addr>().is_err() {
+                    let msg = if ip.parse::<std::net::Ipv6Addr>().is_ok() {
+                        format!("argument ps5_ip: '{ip}' is an IPv6 address, expected IPv4.")
+                    } else {
+                        format!("argument ps5_ip: '{ip}' is not a valid IPv4 address.")
+                    };
+                    fail(&msg);
+                }
+                args.ps5_ip = Some(ip.to_string());
+            }
+        }
+    }
+    args
+}
+
+fn main() {
+    let args = parse_args();
+    logger::init(args.verbose);
+
+    if let Some(name) = &args.poster_test {
+        client::poster_test(name, args.tmdb_key.as_deref());
+        return;
+    }
+    let Some(ip) = args.ps5_ip.clone() else { fail("the PS5's IP address is required") };
+
+    let mut client = PresenceClient::new(
+        &ip,
+        PAYLOAD_PORT,
+        Options {
+            discord_path: args.discord.clone(),
+            show_menu: !args.no_menu,
+            sgdb_key: args.sgdb_key.clone(),
+            art_kind: args.art.clone(),
+            logo_url: args.logo_url.clone(),
+            tmdb_key: args.tmdb_key.clone(),
+            show_firmware: !args.no_firmware,
+            setup: args.show.split(',').filter(|x| !x.trim().is_empty()).map(String::from).collect(),
+        },
+    );
+    loop {
+        client.step();
+        std::thread::sleep(Duration::from_secs_f64(client.wait_time(args.interval)));
+    }
+}
