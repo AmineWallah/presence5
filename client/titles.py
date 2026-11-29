@@ -5,9 +5,12 @@ import json
 import logging
 import re
 import sys
+import unicodedata
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 
 log = logging.getLogger(__name__)
 
@@ -50,6 +53,12 @@ PATCH_SITE_URL = "https://{site}.com/{title_id}"
 TITLE_ID_RE = re.compile(r"[A-Z]{4}\d{5}")
 TITLE_TAG_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 MAX_PAGE_BYTES = 1024 * 1024  # title pages are ~30 KB
+
+# The same game gets a separate title ID in each region, and the sites do not
+# always have an icon for every one of them. Searching by name finds the other
+# regions' entries. Results whose name is less similar than this are ignored.
+SEARCH_URL = "https://{site}.com/api/internal/search?term={term}"
+NAME_MATCH_THRESHOLD = 0.85
 
 # The sites sit behind a CDN that tends to turn away urllib's default agent.
 USER_AGENT = "Mozilla/5.0 (compatible; presence5; +https://github.com/AmineWallah/presence5)"
@@ -196,9 +205,84 @@ def lookup_patch_site(title_id: str) -> TitleInfo | None:
     return TitleInfo(name=name or title_id, image_url=image_url)
 
 
+def clean_name(name: str) -> str:
+    """The name with trademark signs dropped, as typed into a search box."""
+    # Signs first: NFKC would turn ™ into the letters "TM".
+    name = unicodedata.normalize("NFKC", re.sub(r"[™®©]", " ", name))
+    return " ".join(name.split())
+
+
+def comparable_name(name: str) -> str:
+    """The name reduced to lowercase words, for comparing two spellings."""
+    return " ".join(re.sub(r"[\W_]+", " ", clean_name(name).casefold()).split())
+
+
+def numerals(name: str) -> list[str]:
+    """Numbers and Roman numerals in a comparable name. "grand theft auto v"
+    and "grand theft auto vi" are 97% alike but different games."""
+    return [word for word in name.split() if re.fullmatch(r"\d+|[ivx]+", word)]
+
+
+def name_match(wanted: str, candidate: str) -> float:
+    if numerals(wanted) != numerals(candidate):
+        return 0.0
+    return SequenceMatcher(None, wanted, candidate).ratio()
+
+
+def search_patch_site(term: str, site: str) -> list[dict]:
+    url = SEARCH_URL.format(site=site, term=urllib.parse.quote(term))
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            data = json.loads(response.read(MAX_PAGE_BYTES))
+    except (OSError, ValueError) as e:
+        log.debug("search on %s for %r failed: %r", site, term, e)
+        return []
+
+    results = data.get("results") if isinstance(data, dict) and data.get("success") else None
+    if not isinstance(results, list):
+        log.debug("search on %s for %r gave no results: %.200r", site, term, data)
+        return []
+    return [result for result in results if isinstance(result, dict)]
+
+
+def find_icon_by_name(title_id: str, name: str) -> str | None:
+    """The icon of the best-matching game with this name on the title ID's
+    site, usually the same game listed under another region's title ID."""
+    site = patch_site_for(title_id)
+    if site is None or not name or TITLE_ID_RE.fullmatch(name):
+        return None
+
+    wanted = comparable_name(name)
+    best_score, best_id, best_icon = 0.0, None, None
+    for result in search_patch_site(clean_name(name), site):
+        icon = result.get("icon")
+        if isinstance(icon, str) and icon.startswith("//"):
+            icon = "https:" + icon
+        # Same rule as for title pages: only icons on the site's own CDN.
+        if not isinstance(icon, str) or not re.fullmatch(
+                rf"https://cdn\.{site}\.com/titles/[A-Z]{{4}}\d{{5}}_[^\"'\s<>()]*/icon0\.[A-Za-z]+", icon):
+            continue
+
+        score = name_match(wanted, comparable_name(str(result.get("name", ""))))
+        log.debug("search result %s %r (%s), match %.2f",
+                  result.get("titleid"), result.get("name"), result.get("region"), score)
+        if score > best_score:
+            best_score, best_id, best_icon = score, result.get("titleid"), icon
+
+    if best_icon is None or best_score < NAME_MATCH_THRESHOLD:
+        log.info("no game named like %r with an icon on %s", name, site)
+        return None
+    log.info("using the icon of %s for %s (name match %.2f)", best_id, title_id, best_score)
+    return best_icon
+
+
 if __name__ == "__main__":
+    # Usage: titles.py [TITLE_ID] [NAME]
     logging.basicConfig(level=logging.DEBUG)
     test_id = sys.argv[1] if len(sys.argv) > 1 else "CUSA00900"
     print(tmdb_url(test_id))
     print(lookup_ps4_title(test_id))
     print(lookup_patch_site(test_id))
+    if len(sys.argv) > 2:
+        print(find_icon_by_name(test_id, sys.argv[2]))

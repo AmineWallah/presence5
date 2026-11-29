@@ -1,5 +1,5 @@
 from ps5 import fetch_state, GameState, ConsoleUnreachable, fetch_param
-from titles import TitleInfo, title_from_param, lookup_ps4_title, lookup_patch_site
+from titles import TitleInfo, title_from_param, lookup_ps4_title, lookup_patch_site, find_icon_by_name
 from discord_ipc import DiscordIPC, DiscordUnavailable, APP_ID, default_discord_path
 import time
 import logging
@@ -67,6 +67,14 @@ class PresenceClient:
                 elif fallback.image_url:
                     info.image_url = fallback.image_url
                     source += ", cover from patch site"
+
+        # 4. Still no cover: the same game, found by name, under another
+        #    region's title ID.
+        if info is not None and info.image_url is None:
+            icon = find_icon_by_name(title_id, info.name)
+            if icon:
+                info.image_url = icon
+                source += ", cover matched by name"
 
         self.title_cache[title_id] = info
 

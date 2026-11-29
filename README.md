@@ -135,7 +135,9 @@ that into a name and a cover image by trying these sources in order:
    `param.json`.
 3. **[PROSPEROPatches](https://prosperopatches.com/) (PS5) or [ORBISPatches](https://orbispatches.com/)
    (PS4), looked up by title ID.** Used for whatever the first two left out, such as a game whose
-   store page has no cover. Only the title ID is sent.
+   store page has no cover. Only the title ID is sent. If there is still no cover, the game's name
+   is searched on the same site, and the icon of the closest match (usually the same game in
+   another region) is used.
 4. **The title ID on its own,** if none of the above returns anything.
 
 Results are remembered while the client is running, so each game is only looked up once.
