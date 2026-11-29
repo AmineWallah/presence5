@@ -258,8 +258,14 @@ impl PresenceClient {
         if let Some(found) = info.clone() {
             let homebrew = param.as_ref().is_some_and(is_homebrew_param);
             let art = self.find_art(title_id, &found, param.as_ref(), homebrew);
-            // Game or app: your setting, else the catalog's, else homebrew counts as an app.
-            let kind = self.apps.kind(title_id).map(String::from).or(art.kind.clone());
+            // Game or app: your setting, else the catalog's, else homebrew by its
+            // name (covers remembered before kinds existed carry none).
+            let kind = self
+                .apps
+                .kind(title_id)
+                .map(String::from)
+                .or(art.kind.clone())
+                .or_else(|| homebrew.then(|| homebrew_kind(&found.name)));
             if let Some(kind) = kind {
                 self.kinds.insert(title_id.into(), kind);
             }
