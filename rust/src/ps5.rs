@@ -48,7 +48,7 @@ pub fn fetch_state(host: &str, port: u16) -> Result<Option<GameState>, Unreachab
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line).map_err(|_| Unreachable)?;
     let state = parse_game(&line)?;
-    log::debug!("polled {host}:{port} -> {state:?}");
+    log::trace!("polled {host}:{port} -> {state:?}");
     Ok(state)
 }
 

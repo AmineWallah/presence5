@@ -549,6 +549,9 @@ impl PresenceClient {
         // 3. Bring Discord in line with what should be showing.
         if !self.synced {
             self.sync_discord();
+            // Something changed, which may have meant downloads (covers, lists):
+            // hand the memory they used back to the system.
+            crate::trim_memory();
         }
     }
 

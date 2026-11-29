@@ -21,3 +21,13 @@ pub mod titles;
 mod parity;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Gives memory that's no longer in use back to the system. glibc keeps freed
+/// memory for later otherwise, so a big job (like reading Discord's game list)
+/// would keep the program's memory high for the rest of the run.
+pub fn trim_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}

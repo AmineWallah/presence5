@@ -92,7 +92,7 @@ Browsing, Watching, Listening to). The choice is saved for that app and used str
 
 Closing the window leaves presence5 running in the system tray. Click the tray icon to bring the
 window back, or right-click it for **Start**/**Stop** and **Quit**. The window closes completely,
-so while presence5 is in the tray it uses about 15 MB of memory. On a desktop without a tray,
+so while presence5 is in the tray it uses about 10 MB of memory. On a desktop without a tray,
 closing the window quits.
 
 The app's log is `~/.cache/presence5/presence5.log` on Linux and

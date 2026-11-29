@@ -6,15 +6,15 @@ presence5 has been rewritten in Rust, the app and the command-line version both.
 
 The app is new, with the same settings as before, and:
 
-- **About 15 MB of memory while it's in the tray**, instead of about 140 MB. The window closes completely when you close it and only uses memory while it's open.
+- **About 10 MB of memory while it's in the tray**, instead of about 140 MB. The window closes completely when you close it and only uses memory while it's open.
 - **The card as Discord shows it:** the window shows the picture, the name, the lines under it and the time, the way they look on your profile.
 - **Settings fold away while sharing**, so the card fits; open **Settings** to see them.
 - **This app:** change the cover and the kind of card for the app that's open, right under the card (see below).
 - **A log file** to include when reporting an issue: `~/.cache/presence5/presence5.log` on Linux, `%LOCALAPPDATA%\presence5\presence5.log` on Windows.
 - **Your settings carry over** from the old app, and so does "Open presence5 when I log in": the startup entry moves to the new app the first time you open it.
-- Single small files (about 14 MB for the app, 4 MB for the command-line version) that carry their own web certificates, so they work on any Linux from 2022 on without extra packages.
+- Single small files (about 12 MB for the app, under 4 MB for the command-line version) that carry their own web certificates, so they work on any Linux from 2022 on without extra packages.
 
-The command-line versions do everything the old ones did, with the same options, in about 12 MB of memory instead of about 50 MB.
+The command-line versions do everything the old ones did, with the same options, in about 10 MB of memory instead of about 50 MB.
 
 ## New: covers for homebrew
 

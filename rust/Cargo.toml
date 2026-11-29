@@ -61,7 +61,9 @@ windows-sys = { version = "0.61", optional = true, features = [
 embed-resource = "3"
 
 [profile.release]
-opt-level = 3
+# Small rather than fast: presence5 mostly waits on the network, and smaller
+# code means less memory (about 1.5 MB less for the part in the tray).
+opt-level = "s"
 lto = true
 codegen-units = 1
 panic = "abort"

@@ -13,7 +13,6 @@ use regex::Regex;
 use serde::de::{DeserializeSeed, SeqAccess, Visitor};
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::BufReader;
 use std::sync::LazyLock;
@@ -60,10 +59,43 @@ fn fingerprint(s: &str) -> u64 {
     h.finish()
 }
 
+/// One game, packed: its id, name and icon hash are side by side in
+/// GameList::text, starting at `start`. 8 bytes instead of three strings
+/// (about 180 bytes), which matters with 25,000 games.
+#[derive(Clone, Copy)]
 struct Entry {
-    id: String,
-    name: String,
-    icon: String,
+    start: u32,
+    name_len: u16,
+    id_len: u8,
+    icon_len: u8,
+}
+
+/// Fingerprints of names, sorted, each with the game it belongs to.
+#[derive(Default)]
+struct Index {
+    keys: Vec<u64>,
+    games: Vec<u32>,
+    adding: Vec<(u64, u32)>,
+}
+
+impl Index {
+    fn add(&mut self, key: u64, game: u32) {
+        self.adding.push((key, game));
+    }
+
+    /// Sorts what was added. For a name shared by several games the first
+    /// game wins, as before.
+    fn finish(&mut self) {
+        let mut all = std::mem::take(&mut self.adding);
+        all.sort_by_key(|&(k, g)| (k, g));
+        all.dedup_by_key(|&mut (k, _)| k);
+        self.keys = all.iter().map(|&(k, _)| k).collect();
+        self.games = all.iter().map(|&(_, g)| g).collect();
+    }
+
+    fn get(&self, key: u64) -> Option<u32> {
+        self.keys.binary_search(&key).ok().map(|i| self.games[i])
+    }
 }
 
 /// One game in the list. Fields are read loosely: a strange entry is skipped,
@@ -105,9 +137,17 @@ impl<'de, F: FnMut(App)> Visitor<'de> for Each<'_, F> {
 #[derive(Default)]
 pub struct GameList {
     loaded: bool,
+    text: String,
     entries: Vec<Entry>,
-    by_name: HashMap<u64, u32>,
-    by_core: HashMap<u64, u32>,
+    by_name: Index,
+    by_core: Index,
+}
+
+/// A game found in the list.
+struct Found<'a> {
+    id: &'a str,
+    name: &'a str,
+    icon: &'a str,
 }
 
 impl GameList {
@@ -119,16 +159,40 @@ impl GameList {
         let text = |v: &Option<Value>| http::id_text(v.as_ref());
         let icon = text(&app.icon_hash).or_else(|| text(&app.icon));
         let (Some(icon), Some(id), Some(name)) = (icon, text(&app.id), text(&app.name)) else { return };
+        // Lengths that don't fit the packed entry: not a real game.
+        if id.len() > u8::MAX as usize || icon.len() > u8::MAX as usize || name.len() > u16::MAX as usize {
+            return;
+        }
+        let Ok(start) = u32::try_from(self.text.len()) else { return };
         let index = self.entries.len() as u32;
         let mut names = vec![name.clone()];
         if let Some(Value::Array(aliases)) = &app.aliases {
             names.extend(aliases.iter().filter_map(|a| a.as_str().map(String::from)));
         }
         for n in &names {
-            self.by_name.entry(fingerprint(&normalize(n))).or_insert(index);
-            self.by_core.entry(fingerprint(&core(n))).or_insert(index);
+            self.by_name.add(fingerprint(&normalize(n)), index);
+            self.by_core.add(fingerprint(&core(n)), index);
         }
-        self.entries.push(Entry { id, name, icon });
+        self.text.push_str(&id);
+        self.text.push_str(&name);
+        self.text.push_str(&icon);
+        self.entries.push(Entry { start, name_len: name.len() as u16, id_len: id.len() as u8, icon_len: icon.len() as u8 });
+    }
+
+    /// Done adding: drop the spare room.
+    fn finish(&mut self) {
+        self.loaded = true;
+        self.text.shrink_to_fit();
+        self.entries.shrink_to_fit();
+        self.by_name.finish();
+        self.by_core.finish();
+        crate::trim_memory();
+    }
+
+    fn entry(&self, i: u32) -> Found<'_> {
+        let e = self.entries[i as usize];
+        let (a, b, c) = (e.start as usize, e.id_len as usize, e.name_len as usize);
+        Found { id: &self.text[a..a + b], name: &self.text[a + b..a + b + c], icon: &self.text[a + b + c..a + b + c + e.icon_len as usize] }
     }
 
     fn download(&mut self) -> bool {
@@ -149,9 +213,7 @@ impl GameList {
             };
             match result {
                 Ok(n) if n > 0 => {
-                    self.entries.shrink_to_fit();
-                    self.by_name.shrink_to_fit();
-                    self.by_core.shrink_to_fit();
+                    self.finish();
                     log::info!("loaded {n} games from {url}");
                     return true;
                 }
@@ -159,6 +221,7 @@ impl GameList {
                 Err(e) => log::debug!("could not load the game list from {url}: {e}"),
             }
             *self = GameList { loaded: true, ..Default::default() };
+            crate::trim_memory();
         }
         log::warn!("could not load Discord's game list; skipping Discord icons");
         false
@@ -172,15 +235,15 @@ impl GameList {
         self.download();
     }
 
-    fn find(&mut self, name: &str) -> Option<&Entry> {
+    fn find(&mut self, name: &str) -> Option<Found<'_>> {
         self.load();
         let hit = self
             .by_name
-            .get(&fingerprint(&normalize(name)))
-            .or_else(|| self.by_core.get(&fingerprint(&core(name))))
-            .map(|&i| &self.entries[i as usize]);
-        match hit {
-            Some(e) => log::debug!("Discord knows {} as {} (app {})", crate::logger::repr(name), crate::logger::repr(&e.name), e.id),
+            .get(fingerprint(&normalize(name)))
+            .or_else(|| self.by_core.get(fingerprint(&core(name))))
+            .map(|i| self.entry(i));
+        match &hit {
+            Some(e) => log::debug!("Discord knows {} as {} (app {})", crate::logger::repr(name), crate::logger::repr(e.name), e.id),
             None => log::info!("{} is not in Discord's game list", crate::logger::repr(name)),
         }
         hit
@@ -188,5 +251,38 @@ impl GameList {
 
     pub fn icon_url(&mut self, name: &str) -> Option<String> {
         self.find(name).map(|e| ICON_URL.replace("{id}", &e.id).replace("{hash}", &e.icon))
+    }
+}
+
+#[cfg(test)]
+mod size_test {
+    use super::*;
+
+    /// Memory in use on the heap right now.
+    fn rss_kb() -> usize {
+        unsafe { libc::mallinfo2().uordblks / 1024 }
+    }
+
+    /// cargo test --release size_of_list -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn size_of_list() {
+        let before = rss_kb();
+        let mut list = GameList::new();
+        for i in 0..25_000u64 {
+            let app: App = serde_json::from_value(serde_json::json!({
+                "id": format!("{}", 1_100_000_000_000_000_000u64 + i * 7919),
+                "name": format!("Some Game Title Number {i}"),
+                "icon_hash": format!("{:032x}", (i as u128) * 0x9e3779b97f4a7c15),
+                "aliases": if i % 3 == 0 { serde_json::json!([format!("Alias {i}")]) } else { serde_json::json!([]) },
+            }))
+            .unwrap();
+            list.add(app);
+        }
+        list.finish();
+        crate::trim_memory();
+        let after = rss_kb();
+        println!("game list: {} KB for 25000 games", after.saturating_sub(before));
+        assert!(list.icon_url("Some Game Title Number 77").is_some());
     }
 }
