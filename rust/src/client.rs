@@ -624,9 +624,8 @@ impl PresenceClient {
                             s.elapsed
                         );
                         let activity = match (&info, kind) {
-                            // An app: like the home screen, "Browsing BlackBox" under "PlayStation 5".
+                            // An app: "BlackBox" in bold, "Browsing on PlayStation 5" under it.
                             (Some(i), "use") => build_app_activity(
-                                &format!("Browsing {}", i.name),
                                 &i.name,
                                 i.image_url.as_deref(),
                                 now() - s.elapsed,

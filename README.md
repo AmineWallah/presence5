@@ -239,7 +239,7 @@ to just get the files, or type one, such as `1.0.3`, to publish that release too
 | In PS5SX2's menu | **PS5SX2**, *Browsing the PS2 library*, the PS5SX2 icon | Playing PS5SX2 |
 | Watching a Blu-ray | **Watching** the movie or show, its poster, the season and disc for series, *Blu-ray* or *4K Ultra HD*, and the time since the disc started | Watching *title* |
 | In a streaming app (Netflix, YouTube, Crunchyroll…) | **Watching** the app's name and its icon | Watching *app name* |
-| In a homebrew app (a store, a browser, a file manager…) | **PlayStation 5**, *Browsing* the app, and the app's icon | Playing PlayStation 5 |
+| In a homebrew app (a store, a browser, a file manager…) | The app's name, *Browsing on PlayStation 5*, and the app's icon | Playing *the app* |
 | In a system app (Settings, PlayStation Store…) | **PlayStation 5** and what you're doing, e.g. *In Settings* | Playing PlayStation 5 |
 | On the home screen | **PlayStation 5**, *Browsing the menu*, the PlayStation logo, and the time since you left your last game | Playing PlayStation 5 |
 | Off, or the payload is not running | Nothing | Nothing |
@@ -282,7 +282,7 @@ listed in the [PS5 homebrew catalog](https://github.com/darkxex/ps5-homebrew-cat
 online source knew its cover. Homebrew is never matched by name against Discord or SteamGridDB, so
 an app called *BlackBox* can't pick up a game's cover. The catalog's category decides the card:
 games show as *Playing*, video apps as *Watching*, music apps as *Listening to*, and everything
-else as *PlayStation 5 / Browsing* the app.
+else with the app's name and *Browsing on PlayStation 5* under it.
 
 **The console's own icon.** With **App icons** ticked in the app (or `--upload-covers`), an app that has no cover online gets the icon
 the console shows for it. The payload reads `icon0.png` from the console and uploads it to a

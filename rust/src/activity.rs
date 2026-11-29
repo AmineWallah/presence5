@@ -9,6 +9,7 @@ pub const CONSOLE_NAME: &str = "PlayStation 5";
 /// The line under the game's name while playing.
 pub const PLAYING_TEXT: &str = "Playing on PlayStation 5";
 pub const WATCHING_TEXT: &str = "Watching on PlayStation 5";
+pub const BROWSING_TEXT: &str = "Browsing on PlayStation 5";
 pub const LISTENING_TEXT: &str = "Listening on PlayStation 5";
 pub const MENU_TEXT: &str = "Browsing the menu";
 
@@ -158,9 +159,10 @@ pub fn build_emulator_menu_activity(since: i64, console_image: &str, app_name: &
     activity
 }
 
-/// An app (not a game), shown like the home screen: "PlayStation 5" with
-/// "Browsing BlackBox" under it, the app's icon as the picture.
-pub fn build_app_activity(text: &str, app_name: &str, icon: Option<&str>, since: i64, console_image: &str) -> Value {
+/// An app (a homebrew store, a browser, a tool): its name in bold, like a
+/// game's, with "Browsing on PlayStation 5" under it; the app's icon as the
+/// picture, with the PlayStation logo small in the corner.
+pub fn build_app_activity(app_name: &str, icon: Option<&str>, since: i64, console_image: &str) -> Value {
     let assets = match icon {
         Some(icon) => json!({
             "large_image": icon, "large_text": app_name,
@@ -170,8 +172,9 @@ pub fn build_app_activity(text: &str, app_name: &str, icon: Option<&str>, since:
     };
     let activity = json!({
         "type": PLAYING,
-        "name": CONSOLE_NAME,
-        "details": text,
+        "name": app_name,
+        "details": BROWSING_TEXT,
+        "platform": "ps5",
         "status_display_type": SHOW_NAME,
         "timestamps": {"start": since},
         "assets": assets,

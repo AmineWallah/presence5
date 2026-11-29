@@ -27,7 +27,7 @@ Homebrew that no website knows used to show the PlayStation logo, or sometimes a
 
 ## New: the right card for apps
 
-Homebrew stores, browsers and tools now show as **PlayStation 5 / Browsing *the app*** instead of *Playing*. Video apps show as *Watching* and music apps as *Listening to*. This is worked out from the [PS5 homebrew catalog](https://github.com/darkxex/ps5-homebrew-catalog) and the app itself, not from a fixed list.
+Homebrew stores, browsers and tools now show with their own name and *Browsing on PlayStation 5* under it (so *Playing Padrino Store* in the member list), instead of as a game. Video apps show as *Watching* and music apps as *Listening to*. This is worked out from the [PS5 homebrew catalog](https://github.com/darkxex/ps5-homebrew-catalog) and the app itself, not from a fixed list.
 
 ## New: your own choice per app
 
