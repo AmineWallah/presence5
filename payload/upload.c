@@ -2,16 +2,18 @@
  *
  * Discord only shows pictures from a public web address, and homebrew apps
  * often have no picture anywhere online. The console has every app's icon, so
- * the payload can put it online itself. Hosts in order of how long they keep
- * files: catbox.moe (for good), 0x0.st (about a year for an icon), qu.ax,
- * litterbox (24 hours), uguu.se (3 hours). The PC app checks that Discord can
- * load the picture and has the payload skip hosts it can't.
+ * the payload can put it online itself, for a while: 0x0.st and litterbox
+ * keep it 72 hours, uguu.se 3 hours. Nothing stays online for good; the PC app
+ * uploads it again shortly before it expires. The PC app also checks that
+ * Discord can load the picture and has the payload skip hosts it can't.
  *
  * HTTPS uses BearSSL with Mozilla's root certificates built in (trust_anchors.c).
  * Runs only when the PC app asks (its UPLOAD command), once per icon. */
 #include "upload.h"
 
 #include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <stdio.h>
@@ -99,6 +101,27 @@ static int sock_write(void *ctx, const unsigned char *buf, size_t len) {
     }
 }
 
+/* connect(), giving up after ms milliseconds (a host that doesn't answer
+ * shouldn't hold up the payload for long). */
+static int connect_within(int fd, const struct sockaddr *addr, socklen_t len, int ms) {
+    int flags = fcntl(fd, F_GETFL, 0);
+    fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    int r = connect(fd, addr, len);
+    if (r != 0 && errno == EINPROGRESS) {
+        struct pollfd p = {.fd = fd, .events = POLLOUT};
+        r = -1;
+        if (poll(&p, 1, ms) == 1) {
+            int err = 0;
+            socklen_t err_len = sizeof(err);
+            if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &err_len) == 0 && err == 0) {
+                r = 0;
+            }
+        }
+    }
+    fcntl(fd, F_SETFL, flags);
+    return r;
+}
+
 static int connect_host(const char *host) {
     struct addrinfo hints = {0}, *res = NULL;
     hints.ai_family = AF_INET;
@@ -112,10 +135,10 @@ static int connect_host(const char *host) {
         if (fd < 0) {
             continue;
         }
-        struct timeval limit = {20, 0};
+        struct timeval limit = {15, 0};
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit));
-        if (connect(fd, a->ai_addr, a->ai_addrlen) == 0) {
+        if (connect_within(fd, a->ai_addr, a->ai_addrlen, 5000) == 0) {
             break;
         }
         close(fd);
@@ -246,7 +269,7 @@ static int take_url(const char *text, size_t len, char *url, size_t cap) {
     return 0;
 }
 
-/* catbox.moe and litterbox answer with the address alone. */
+/* 0x0.st and litterbox answer with the address alone. */
 static int plain_url(const char *reply, char *url, size_t cap) {
     while (*reply == ' ' || *reply == '\r' || *reply == '\n') {
         reply++;
@@ -258,7 +281,7 @@ static int plain_url(const char *reply, char *url, size_t cap) {
     return take_url(reply, len, url, cap);
 }
 
-/* Pomf-style hosts (uguu.se, qu.ax) answer {"success":true,"files":[{"url":"https:\/\/..."}]}. */
+/* uguu.se answers {"success":true,"files":[{"url":"https:\/\/..."}]}. */
 static int pomf_url(const char *reply, char *url, size_t cap) {
     const char *p = strstr(reply, "\"url\":\"");
     if (p == NULL) {
@@ -286,11 +309,9 @@ struct host {
 };
 
 static const struct host HOSTS[] = {
-    {"catbox.moe", "/user/api.php", {"reqtype", "fileupload", NULL}, "fileToUpload", 0, 0},
-    {"0x0.st", "/", {NULL}, "file", 30L * 24 * 3600, 0},
-    {"qu.ax", "/upload.php", {NULL}, "files[]", 0, 1},
-    {"litterbox.catbox.moe", "/resources/internals/api.php", {"reqtype", "fileupload", "time", "24h", NULL},
-     "fileToUpload", 24 * 3600, 0},
+    {"0x0.st", "/", {"expires", "72", NULL}, "file", 72 * 3600, 0},
+    {"litterbox.catbox.moe", "/resources/internals/api.php", {"reqtype", "fileupload", "time", "72h", NULL},
+     "fileToUpload", 72 * 3600, 0},
     {"uguu.se", "/upload", {NULL}, "files[]", 3 * 3600, 1},
 };
 

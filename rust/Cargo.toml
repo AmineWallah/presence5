@@ -1,6 +1,6 @@
 [package]
 name = "presence5"
-version = "1.1.0-preview.5"
+version = "1.1.0-preview.6"
 edition = "2021"
 description = "Discord Rich Presence for the PS5"
 license = "GPL-3.0-only"

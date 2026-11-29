@@ -74,8 +74,8 @@ Example: --poster-test \"Dexter S5 D1\"\n  \
 --show LIST           What to show with the firmware, comma-separated, e.g. \"Relapse,kstuff\".\n                        \
 Known: {}; anything else is shown as typed\n  \
 --logo-url URL        Public address of the PlayStation logo to show (default: the project's assets/ps-logo.png)\n  \
---upload-covers       When no cover is found online, put the app's own icon from the console online (catbox.moe)\n                        \
-so Discord can show it. Off unless set.\n  \
+--upload-covers       When no cover is found online, put the app's own icon from the console online for a while\n                        \
+(0x0.st or litterbox: 72 hours, uguu.se: 3 hours) so Discord can show it. Off unless set.\n  \
 --forget-covers       Forget the remembered covers, so every cover is looked up again\n  \
 --app-cover TITLEID=SOURCE\n                        Always take this app's cover from SOURCE: {} or an https:// address\n                        \
 of a picture. Saved; auto goes back to the usual order. Example: --app-cover PPSA99059=console\n  \

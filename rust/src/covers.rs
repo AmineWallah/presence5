@@ -8,8 +8,9 @@
 //!   better one appeared); it is checked to still load once per run;
 //! - "nothing found" is kept 3 days, so a title with no cover anywhere isn't
 //!   searched for again and again;
-//! - an uploaded icon is kept for as long as the host keeps it (catbox: for
-//!   good), and uploaded again only if the icon on the console changes.
+//! - an uploaded icon is kept for as long as the host keeps it (72 or 3
+//!   hours: uploads are temporary), then uploaded again; sooner if the icon on
+//!   the console changes.
 //!
 //! It also remembers what Discord turned out not to load: image hosts (an
 //! upload there is wasted) and single cover addresses (the next source is used).
@@ -212,7 +213,8 @@ impl CoverCache {
 // --- Uploading from this PC ---------------------------------------------------------
 //
 // Used when the payload can't upload the icon itself (an older payload, or a
-// console that can't reach the image hosts). Same hosts, same order.
+// console that can't reach the image hosts). Same hosts, same order. Every
+// host deletes the file after a while: nothing stays online for good.
 
 const BOUNDARY: &str = "----presence5-7MA4YWxkTrZu0gW";
 
@@ -228,21 +230,19 @@ struct Host {
 
 const HOSTS: &[Host] = &[
     Host {
-        name: "catbox.moe",
-        url: "https://catbox.moe/user/api.php",
-        fields: &[("reqtype", "fileupload")],
-        file_field: "fileToUpload",
-        ttl: 0,
+        name: "0x0.st",
+        url: "https://0x0.st/",
+        fields: &[("expires", "72")],
+        file_field: "file",
+        ttl: 72 * 3600,
         json: false,
     },
-    Host { name: "0x0.st", url: "https://0x0.st/", fields: &[], file_field: "file", ttl: 30 * 24 * 3600, json: false },
-    Host { name: "qu.ax", url: "https://qu.ax/upload.php", fields: &[], file_field: "files[]", ttl: 0, json: true },
     Host {
         name: "litterbox.catbox.moe",
         url: "https://litterbox.catbox.moe/resources/internals/api.php",
-        fields: &[("reqtype", "fileupload"), ("time", "24h")],
+        fields: &[("reqtype", "fileupload"), ("time", "72h")],
         file_field: "fileToUpload",
-        ttl: 24 * 3600,
+        ttl: 72 * 3600,
         json: false,
     },
     Host { name: "uguu.se", url: "https://uguu.se/upload", fields: &[], file_field: "files[]", ttl: 3 * 3600, json: true },
@@ -290,7 +290,7 @@ pub fn upload_host(url: &str) -> String {
     }
 }
 
-/// Pomf-style hosts (uguu.se, qu.ax) answer {"success":true,"files":[{"url":...}]}.
+/// uguu.se (a pomf-style host) answers {"success":true,"files":[{"url":...}]}.
 fn pomf_url(reply: &str) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(reply).ok()?;
     take_url(v.get("files")?.get(0)?.get("url")?.as_str()?)
@@ -306,7 +306,8 @@ pub fn upload_png(png: &[u8], skip: &[String]) -> Option<(String, i64, &'static 
             .post(host.url)
             .header("Content-Type", &content_type)
             .config()
-            .timeout_global(Some(std::time::Duration::from_secs(30)))
+            .timeout_connect(Some(std::time::Duration::from_secs(5)))
+            .timeout_global(Some(std::time::Duration::from_secs(20)))
             .build()
             .send(&body[..]);
         let reply = match result {
