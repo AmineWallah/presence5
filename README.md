@@ -202,7 +202,8 @@ then builds `presence5-windows.exe` and `presence5-cli.exe` into `dist\`.
 `.github/workflows/release.yml` builds the payload, the Linux and Windows apps, and the Linux and
 Windows command-line versions on GitHub.
 Pushing a tag such as `v1.0.0` also publishes them as a release, described by `RELEASE_NOTES.md`.
-It can be run by hand from the Actions tab to just get the files.
+It can also be run by hand from the Actions tab (**Build › Run workflow**): leave the version empty
+to just get the files, or type one, such as `1.0.3`, to publish that release too.
 
 ## How it looks on Discord
 
