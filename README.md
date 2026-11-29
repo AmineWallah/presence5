@@ -1,6 +1,6 @@
 # Presence5
 
-**Version 1.0.2** · [Release notes](RELEASE_NOTES.md)
+**Version 1.0.3** · [Release notes](RELEASE_NOTES.md)
 
 A PlayStation5 payload that works alongside a desktop client to display your game activity on Discord
 through its Rich Presence feature.
@@ -101,6 +101,10 @@ version, open it once and the entry is updated. Untick the option to remove the 
 
 #### CLI
 
+The command-line version is written in Rust: it uses about a quarter of the memory and processor
+time of the app, and it can show covers for homebrew that has none online (see
+[Homebrew and app covers](#homebrew-and-app-covers)).
+
 ```sh
 # Linux
 chmod +x presence5-linux-cli
@@ -121,6 +125,12 @@ presence5-cli.exe <PS5_IP>
 | `--no-firmware` | Don't show the firmware. |
 | `--show LIST` | What to show with the firmware, comma-separated, e.g. `--show "Relapse,kstuff"`. |
 | `--logo-url URL` | Public web address of the PlayStation logo to show. |
+| `--upload-covers` | When no cover is found online, put the app's own icon from the console online for a while, so Discord can show it. Off unless set. See [Homebrew and app covers](#homebrew-and-app-covers). |
+| `--forget-covers` | Forget the remembered covers, so every cover is looked up again. |
+| `--app-cover TITLEID=SOURCE` | Always take this app's cover from one place: `auto`, `console`, `catalog`, `discord`, `steamgriddb`, `store`, `wikipedia`, `none`, or an `https://` address of a picture. Saved. |
+| `--app-kind TITLEID=KIND` | Show this app as `game` (Playing), `app` (Browsing), `watch` (Watching), `listen` (Listening) or `auto`. Saved. |
+| `--app-settings` | List your saved app settings. |
+| `--poster-test NAME` | Show how a disc name is read and what each poster source answers, then exit. |
 | `-v`, `--verbose` | Print debug output. Useful when reporting an issue. |
 
 Press Ctrl+C to stop it.
@@ -142,7 +152,30 @@ make -C payload
 
 This produces `payload/presence.elf`.
 
-### Client
+### On your own PC, in one go
+
+`build.sh` builds everything into `dist/` on Linux, without waiting for GitHub:
+
+```sh
+./build.sh              # everything
+./build.sh linux        # the Rust command-line version for Linux
+./build.sh windows      # the Rust command-line version for Windows
+./build.sh payload      # presence.elf (downloads the PS5 Payload SDK once)
+./build.sh python       # the Python app and command-line version for Linux
+```
+
+The first lines of `build.sh` list the packages it needs on CachyOS / Arch.
+
+### Command-line version (Rust)
+
+You need [Rust](https://rustup.rs).
+
+```sh
+cargo build --release --manifest-path rust/Cargo.toml
+# -> rust/target/release/presence5-cli
+```
+
+### App (Python)
 
 You need Python 3.10 or newer and [uv](https://docs.astral.sh/uv/).
 
@@ -166,7 +199,8 @@ then builds `presence5-windows.exe` and `presence5-cli.exe` into `dist\`.
 
 ### Automatic builds
 
-`.github/workflows/release.yml` builds the payload and the Linux and Windows clients on GitHub.
+`.github/workflows/release.yml` builds the payload, the Linux and Windows apps, and the Linux and
+Windows command-line versions on GitHub.
 Pushing a tag such as `v1.0.0` also publishes them as a release, described by `RELEASE_NOTES.md`.
 It can be run by hand from the Actions tab to just get the files.
 
@@ -181,6 +215,7 @@ It can be run by hand from the Actions tab to just get the files.
 | In PS5SX2's menu | **PS5SX2**, *Browsing the PS2 library*, the PS5SX2 icon | Playing PS5SX2 |
 | Watching a Blu-ray | **Watching** the movie or show, its poster, the season and disc for series, *Blu-ray* or *4K Ultra HD*, and the time since the disc started | Watching *title* |
 | In a streaming app (Netflix, YouTube, Crunchyroll…) | **Watching** the app's name and its icon | Watching *app name* |
+| In a homebrew app (a store, a browser, a file manager…) | **PlayStation 5**, *Browsing* the app, and the app's icon | Playing PlayStation 5 |
 | In a system app (Settings, PlayStation Store…) | **PlayStation 5** and what you're doing, e.g. *In Settings* | Playing PlayStation 5 |
 | On the home screen | **PlayStation 5**, *Browsing the menu*, the PlayStation logo, and the time since you left your last game | Playing PlayStation 5 |
 | Off, or the payload is not running | Nothing | Nothing |
@@ -202,7 +237,8 @@ The client looks for a picture of the game in this order:
 3. **SteamGridDB**, if you've set a key (see below).
 4. **The PlayStation Store cover**, as described under [How the titles are resolved](#how-the-titles-are-resolved).
 
-If none of them has a picture, the PlayStation logo is shown instead.
+If none of them has a picture, the PlayStation logo is shown instead. The command-line version can
+show the app's own icon from the console first; see [Homebrew and app covers](#homebrew-and-app-covers).
 
 For games Discord doesn't know, such as homebrew or PlayStation exclusives it has never listed, get
 a free API key from
@@ -214,6 +250,54 @@ so.
 
 Discord shows the large image in a square, so **Icon** and **Cover** fill it best. Logos are usually
 wide; if Discord crops yours badly, switch to Icon.
+
+## Homebrew and app covers
+
+*This section is about the command-line version.*
+
+**Homebrew or game?** An app counts as homebrew when its `param.json` has no SDK version, when it's
+listed in the [PS5 homebrew catalog](https://github.com/darkxex/ps5-homebrew-catalog), or when no
+online source knew its cover. Homebrew is never matched by name against Discord or SteamGridDB, so
+an app called *BlackBox* can't pick up a game's cover. The catalog's category decides the card:
+games show as *Playing*, video apps as *Watching*, music apps as *Listening to*, and everything
+else as *PlayStation 5 / Browsing* the app.
+
+**The console's own icon.** With `--upload-covers`, an app that has no cover online gets the icon
+the console shows for it. The payload reads `icon0.png` from the console and uploads it to a
+temporary file host, in this order:
+
+| Host | Kept for |
+| --- | --- |
+| [0x0.st](https://0x0.st) | 72 hours |
+| [litterbox](https://litterbox.catbox.moe) | 72 hours |
+| [uguu.se](https://uguu.se) | 3 hours |
+
+Shortly before an upload expires, or when the app's icon changes, it's uploaded again. A host that
+doesn't connect within 5 seconds, or answer within 15, is skipped. If the payload can't upload
+(an older payload, say), the PC uploads the icon itself. Only the icon is uploaded, about half a
+megabyte every few days, and it doesn't slow other payloads such as ps5upload.
+
+**Checked with Discord.** After every new cover, the client asks Discord's own image proxy whether
+it can load it. If it can't (Discord shows a "?" in its place), the client tries the next
+cover source, and stops using any upload host Discord can't reach.
+
+**Remembered covers.** Covers are saved, so each app is only looked up again after a while: found
+covers after 30 days, apps with no cover after 3 days, uploads when they expire. The file is
+`~/.cache/presence5/covers.json` on Linux and `%LOCALAPPDATA%\presence5\covers.json` on Windows.
+`--forget-covers` empties it.
+
+**Your own choice for one app.** If an app still gets the wrong cover or the wrong card, set it once
+and it's remembered (in `~/.config/presence5/apps.json`, or `%APPDATA%\presence5\apps.json` on
+Windows):
+
+```sh
+presence5-cli --app-cover PPSA99059=console      # always the console's icon
+presence5-cli --app-cover PPSA11453=https://example.com/blackbox.png
+presence5-cli --app-kind PPSA11453=app           # show as Browsing
+presence5-cli --app-cover PPSA99059=auto         # back to the usual order
+```
+
+The title ID is in the log when the app starts, e.g. `app started: BlackBox (PPSA11453, …)`.
 
 ## Games in ProsperoEden
 
@@ -397,7 +481,12 @@ repository with Presence5 and its logo; see [its README](payload-manager/README.
   for Switch game icons.
 - [ps2-covers](https://github.com/xlenore/ps2-covers) by xlenore, for PS2 covers.
 - [ps5-homebrew-catalog](https://github.com/darkxex/ps5-homebrew-catalog) by darkxex, for homebrew
-  icons.
+  icons and categories.
+- [BearSSL](https://bearssl.org) by Thomas Pornin (MIT), for the payload's HTTPS uploads.
+- [ps5upload](https://github.com/phantomptr/ps5upload) by phantomptr, whose payload showed how to
+  use BearSSL on the PS5.
+- [0x0.st](https://0x0.st), [litterbox](https://litterbox.catbox.moe) and [uguu.se](https://uguu.se),
+  which keep the uploaded icons for a while.
 - Posters from [TMDB](https://www.themoviedb.org) (this product uses the TMDB API but is not
   endorsed or certified by TMDB), [Cinemeta](https://v3-cinemeta.strem.io), Apple's
   [iTunes Search API](https://performance-partners.apple.com/search-api),

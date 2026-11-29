@@ -16,7 +16,7 @@
 
 #include "disc.h"
 
-#define PRESENCE5_VERSION "1.1.0"
+#define PRESENCE5_VERSION "1.0.3"
 #include "eden.h"
 #include "upload.h"
 #include <ps5/kernel.h>
