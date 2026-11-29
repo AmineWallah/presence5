@@ -33,7 +33,7 @@ fn get(path: &str, key: &str, params: &[(&str, &str)]) -> Result<Option<Value>, 
         url = format!("{url}?{}", http::urlencode(params));
     }
     let auth = format!("Bearer {key}");
-    let body = match http::get_json(&url, &[("Authorization", &auth), ("User-Agent", "presence5")], 6.0) {
+    let body = match http::get_json(&url, &[("Authorization", &auth), ("User-Agent", crate::http::USER_AGENT)], 6.0) {
         Ok(b) => b,
         Err(Fail::Status(401 | 403)) => return Err(ArtworkError("SteamGridDB rejected the API key".into())),
         Err(Fail::Status(404)) => return Ok(None),

@@ -47,13 +47,13 @@ mod imp {
             "presence5".into()
         }
         fn title(&self) -> String {
-            "presence5".into()
+            presence5::APP_NAME.into()
         }
         fn icon_pixmap(&self) -> Vec<Icon> {
             self.icon.clone()
         }
         fn tool_tip(&self) -> ToolTip {
-            ToolTip { title: "presence5".into(), description: self.summary.clone(), ..Default::default() }
+            ToolTip { title: presence5::APP_NAME.into(), description: self.summary.clone(), ..Default::default() }
         }
         fn activate(&mut self, _x: i32, _y: i32) {
             self.shared.show_window();
@@ -171,7 +171,7 @@ mod imp {
             TrayIconBuilder::new()
                 .with_menu(Box::new(menu))
                 .with_menu_on_left_click(false)
-                .with_tooltip("presence5")
+                .with_tooltip(presence5::APP_NAME)
                 .with_icon(icon)
                 .build()
                 .map_err(|e| log::warn!("no tray icon: {e}"))
@@ -213,7 +213,7 @@ mod imp {
                 }
                 if s != summary {
                     summary = s;
-                    let _ = tray.set_tooltip(Some(format!("presence5: {summary}")));
+                    let _ = tray.set_tooltip(Some(format!("{}: {summary}", presence5::APP_NAME)));
                 }
             }
         }, || unsafe {

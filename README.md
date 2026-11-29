@@ -1,9 +1,13 @@
-# Presence5
+# PS5 Rich Presence for Discord
 
-**Version 1.0.3** · [Release notes](RELEASE_NOTES.md)
+**Version 1.0.4** · [Release notes](RELEASE_NOTES.md) · formerly *presence5*
 
-A PlayStation5 payload that works alongside a desktop client to display your game activity on Discord
-through its Rich Presence feature.
+Discord Rich Presence for jailbroken PS5s: shows the game you're playing, the homebrew app you're
+in, or the PS2 / Switch game in your emulator on your Discord profile. A payload on the console
+works with a lightweight app (Linux and Windows) on your PC.
+
+Based on [presence5](https://github.com/AmineWallah/presence5) by AmineWallah, and rewritten in Rust
+since 1.0.3.
 
 | Client preview | Discord preview |
 | :---: | :---: |
@@ -19,9 +23,9 @@ be more than happy to fix any issues that come up, so feel free to open one.
 
 ### What you will need
 
-- The latest payload (`presence.elf`) and client from the
-  [releases page](https://github.com/AmineWallah/presence5/releases). Either the GUI or the CLI
-  client will do the job.
+- The latest payload (`ps5-rich-presence.elf`) and app from the
+  [releases page](https://github.com/3SXOPE/PS5-Rich-Presence-for-Discord/releases). Either the app
+  or the command-line version will do the job.
 - A jailbroken PS5 with an ELF loader.
 - The Discord desktop app, open on the same PC as the client. The browser version will not work.
 - Your PS5 and your PC on the same local network.
@@ -30,12 +34,12 @@ be more than happy to fix any issues that come up, so feel free to open one.
 ### 1. Load the payload on the PS5
 **It is VERY RECOMMENDED to load it with PS5 Payload Manager, but if you do not have access to it:**
 
-Send `presence.elf` to your ELF loader, which usually listens on port 9021. Replace `<PS5_IP>`
+Send `ps5-rich-presence.elf` to your ELF loader, which usually listens on port 9021. Replace `<PS5_IP>`
 with your console's IP address, found on the PS5 under
 Settings > Network > Connection Status > View Connection Status.
 
 ```sh
-nc -q0 <PS5_IP> 9021 < presence.elf
+nc -q0 <PS5_IP> 9021 < ps5-rich-presence.elf
 ```
 
 If your version of `nc` does not accept `-q0`, use `-N` or `-w 1` in its place.
@@ -60,8 +64,8 @@ Settings > Activity Privacy.
 
 | System | How to start it |
 | --- | --- |
-| Linux | `chmod +x presence5-linux`, then `./presence5-linux` |
-| Windows | Double-click `presence5-windows.exe` |
+| Linux | `chmod +x ps5-rich-presence-linux`, then `./ps5-rich-presence-linux` |
+| Windows | Double-click `ps5-rich-presence-windows.exe` |
 
 Enter your PS5's IP address and press **Start**. The game you are playing shows up in the window
 and on your Discord profile within a few seconds. The window shows the card the way Discord shows
@@ -82,17 +86,17 @@ The other settings are optional:
 | Console logo | Public web address of the PlayStation logo to show. Leave empty for the project's own (see [The PlayStation logo](#the-playstation-logo)). |
 | Show "Browsing the menu" | When ticked, Discord shows *Playing PlayStation 5 / Browsing the menu* while you are on the home screen. Untick it to show nothing there. |
 | App icons | Upload an app's own icon when no cover is online. See [Homebrew and app covers](#homebrew-and-app-covers). |
-| Open presence5 when I log in | Opens the app hidden in the tray every time you log in to your PC. See [Starting by itself](#starting-by-itself). |
-| Start sharing as soon as presence5 opens | Presses **Start** for you, with the settings above. |
+| Open PS5 Rich Presence when I log in | Opens the app hidden in the tray every time you log in to your PC. See [Starting by itself](#starting-by-itself). |
+| Start sharing as soon as it opens | Presses **Start** for you, with the settings above. |
 
 **This app.** When an app or game is open, its cover and how it's shown can be changed right under
 the card: **Cover** (automatic, the console's icon, the homebrew catalog, Discord, SteamGridDB, the
 Store, Wikipedia, none, or the address of any picture) and **Shown as** (automatic, Playing,
 Browsing, Watching, Listening to). The choice is saved for that app and used straight away.
 
-Closing the window leaves presence5 running in the system tray. Click the tray icon to bring the
+Closing the window leaves PS5 Rich Presence running in the system tray. Click the tray icon to bring the
 window back, or right-click it for **Start**/**Stop** and **Quit**. The window closes completely,
-so while presence5 is in the tray it uses about 10 MB of memory. On a desktop without a tray,
+so while it's in the tray it uses about 10 MB of memory. On a desktop without a tray,
 closing the window quits.
 
 The app's log is `~/.cache/presence5/presence5.log` on Linux and
@@ -101,17 +105,18 @@ Include it when reporting an issue.
 
 Settings are kept in `~/.config/presence5/settings.json` on Linux and
 `%APPDATA%\presence5\settings.json` on Windows. The first time, the new app takes over the settings
-of the earlier (1.0.2 and older) app.
+of the earlier (1.0.2 and older) app. The folders and files are still called `presence5`, the
+project's earlier name, so upgrading keeps everything.
 
 #### Starting by itself
 
-Tick both **Startup** options and presence5 runs without you opening it: when you log in to your
+Tick both **Startup** options and PS5 Rich Presence runs without you opening it: when you log in to your
 PC it opens hidden in the tray and starts sharing. If the PS5 or Discord isn't on yet, it keeps
 waiting for them.
 
 - **Linux:** adds `presence5.desktop` to `~/.config/autostart`, which KDE, GNOME, Xfce, Cinnamon
   and other desktops open at login. It shows up in your desktop's autostart settings.
-- **Windows:** adds presence5 to your startup apps (Task Manager › Startup apps, or Settings ›
+- **Windows:** adds PS5 Rich Presence to your startup apps (Task Manager › Startup apps, or Settings ›
   Apps › Startup), for your account only. No administrator rights needed.
 
 Put the program somewhere it will stay (not a folder you clean out, like Downloads) before you
@@ -125,11 +130,11 @@ The same as the app, without a window, for running in a terminal or as a service
 
 ```sh
 # Linux
-chmod +x presence5-linux-cli
-./presence5-linux-cli <PS5_IP>
+chmod +x ps5-rich-presence-linux-cli
+./ps5-rich-presence-linux-cli <PS5_IP>
 
 # Windows
-presence5-cli.exe <PS5_IP>
+ps5-rich-presence-cli.exe <PS5_IP>
 ```
 
 | Option | Description |
@@ -168,7 +173,7 @@ export PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
 make -C payload
 ```
 
-This produces `payload/presence.elf`.
+This produces `payload/ps5-rich-presence.elf`.
 
 ### On your own PC, in one go
 
@@ -178,7 +183,7 @@ This produces `payload/presence.elf`.
 ./build.sh              # everything below but python
 ./build.sh linux        # the app and the command-line version for Linux
 ./build.sh windows      # the app and the command-line version for Windows
-./build.sh payload      # presence.elf (downloads the PS5 Payload SDK once)
+./build.sh payload      # ps5-rich-presence.elf (downloads the PS5 Payload SDK once)
 ./build.sh python       # the old Python app (1.0.2 and older), for comparison
 ```
 
@@ -314,10 +319,10 @@ Windows). In the app, use **Cover** and **Shown as** under the card while the ap
 command-line version:
 
 ```sh
-presence5-cli --app-cover PPSA99059=console      # always the console's icon
-presence5-cli --app-cover PPSA11453=https://example.com/blackbox.png
-presence5-cli --app-kind PPSA11453=app           # show as Browsing
-presence5-cli --app-cover PPSA99059=auto         # back to the usual order
+ps5-rich-presence-cli --app-cover PPSA99059=console      # always the console's icon
+ps5-rich-presence-cli --app-cover PPSA11453=https://example.com/blackbox.png
+ps5-rich-presence-cli --app-kind PPSA11453=app           # show as Browsing
+ps5-rich-presence-cli --app-cover PPSA99059=auto         # back to the usual order
 ```
 
 The title ID is in the log when the app starts, e.g. `app started: BlackBox (PPSA11453, …)`.
@@ -422,7 +427,7 @@ When the PS5's disc player (`NPXS40140`) is open, the client asks the payload ab
     3*, *The Complete First Season*).
 
   To see how a name is read and what each source answers, run
-  `presence5-cli --poster-test "Dexter S5 D1"`.
+  `ps5-rich-presence-cli --poster-test "Dexter S5 D1"`.
 - **Series.** The season and disc go on the card's last line, e.g. *Season 3 · Disc 1 ·
   Blu-ray*. Which episode is playing isn't something the console reports, so episode names
   aren't shown.
@@ -485,10 +490,12 @@ is the app's window and tray icon and the Windows programs' icon.
 
 [PS5 Payload Manager](https://github.com/itsPLK/ps5-payload-manager) takes payload icons from the
 repository a payload comes from, not from the payload file. `payload-manager/` is a ready
-repository with Presence5 and its logo; see [its README](payload-manager/README.md).
+repository with PS5 Rich Presence and its logo; see [its README](payload-manager/README.md).
 
 ## Credits
 
+- [presence5](https://github.com/AmineWallah/presence5) by AmineWallah, the original project this is
+  built on.
 - [PS5 Payload SDK](https://github.com/ps5-payload-dev/sdk) by John Törnblom, used to build the
   payload.
 - [etaHEN](https://github.com/etaHEN/etaHEN) by LightningMods, whose Discord RPC server this
@@ -522,5 +529,5 @@ repository with Presence5 and its logo; see [its README](payload-manager/README.
 
 ## License
 
-Presence5 is released under the GNU General Public License, version 3 or later. See
+PS5 Rich Presence is released under the GNU General Public License, version 3 or later. See
 [LICENSE](./LICENSE) for the full text.

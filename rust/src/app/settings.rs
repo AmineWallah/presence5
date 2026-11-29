@@ -60,7 +60,7 @@ impl Settings {
             }),
             Err(_) => match earlier_app() {
                 Some(s) => {
-                    log::info!("using the settings of the earlier presence5 app");
+                    log::info!("using the settings of the earlier presence5 app (1.0.2 and older)");
                     let _ = s.save();
                     s
                 }

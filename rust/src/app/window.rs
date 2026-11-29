@@ -20,20 +20,20 @@ const POLL: Duration = Duration::from_millis(400);
 
 pub fn run() {
     let Some(conn) = Client::connect() else {
-        log::error!("presence5 isn't running; start it without --window");
+        log::error!("PS5 Rich Presence isn't running; start it without --window");
         return;
     };
     let (rgba, width, height) = icon::rgba(64);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title(format!("presence5 {}", presence5::VERSION))
+            .with_title(format!("{} {}", presence5::APP_NAME, presence5::VERSION))
             .with_app_id("presence5")
             .with_icon(egui::IconData { rgba, width, height })
             .with_inner_size([440.0, 800.0])
             .with_min_inner_size([400.0, 520.0]),
         ..Default::default()
     };
-    if let Err(e) = eframe::run_native("presence5", options, Box::new(|cc| Ok(Box::new(Window::new(cc, conn))))) {
+    if let Err(e) = eframe::run_native(presence5::APP_NAME, options, Box::new(|cc| Ok(Box::new(Window::new(cc, conn))))) {
         log::error!("couldn't open the window: {e}");
     }
 }
@@ -92,7 +92,7 @@ impl Window {
 
     fn send(&mut self, request: Request) {
         if let Err(e) = self.conn.request(&request) {
-            self.message = Some(format!("presence5 didn't answer: {e}"));
+            self.message = Some(format!("PS5 Rich Presence didn't answer: {e}"));
         }
     }
 
@@ -262,7 +262,7 @@ impl Window {
 
             ui.label("Startup");
             let mut login = self.login;
-            if ui.checkbox(&mut login, "Open presence5 when I log in (in the tray)").changed() {
+            if ui.checkbox(&mut login, "Open PS5 Rich Presence when I log in (in the tray)").changed() {
                 match autostart::set_enabled(login) {
                     Ok(()) => {
                         self.login = login;
@@ -277,7 +277,7 @@ impl Window {
 
             ui.label("");
             let mut auto = self.settings.auto_start;
-            if ui.checkbox(&mut auto, "Start sharing as soon as presence5 opens").changed() {
+            if ui.checkbox(&mut auto, "Start sharing as soon as it opens").changed() {
                 self.set_auto_start(auto);
             }
             ui.end_row();
@@ -532,7 +532,7 @@ impl eframe::App for Window {
                         ui.label(RichText::new("Log").small().color(GREY)).on_hover_text(path.as_str());
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let quit = ui.small_button("Quit presence5").on_hover_text("Stop sharing and close presence5, tray icon included");
+                        let quit = ui.small_button("Quit").on_hover_text("Stop sharing and close PS5 Rich Presence, tray icon included");
                         if quit.clicked() {
                             self.send(Request::Quit);
                             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);

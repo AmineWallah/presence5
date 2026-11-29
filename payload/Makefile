@@ -23,7 +23,7 @@ else
     $(error PS5_PAYLOAD_SDK is undefined)
 endif
 
-ELF := presence.elf
+ELF := ps5-rich-presence.elf
 
 CFLAGS := -Wall -Werror -g
 

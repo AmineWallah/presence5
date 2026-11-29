@@ -62,7 +62,7 @@ mod system {
         let mut lines = vec![
             "[Desktop Entry]".to_string(),
             "Type=Application".into(),
-            "Name=presence5".into(),
+            format!("Name={}", presence5::APP_NAME),
             "Comment=Discord Rich Presence for the PS5".into(),
             format!("Exec={exec}"),
         ];
@@ -105,13 +105,13 @@ mod system {
     pub fn enable() -> Result<(), String> {
         let command = wanted().ok_or("couldn't find this program's file")?;
         winreg::write(RUN_KEY, "presence5", &command)
-            .map_err(|e| format!("couldn't add presence5 to the startup apps ({e})"))?;
+            .map_err(|e| format!("couldn't add {} to the startup apps ({e})", presence5::APP_NAME))?;
         log::info!("autostart on: HKCU\\{RUN_KEY}\\presence5");
         Ok(())
     }
 
     pub fn disable() -> Result<(), String> {
-        winreg::delete(RUN_KEY, "presence5").map_err(|e| format!("couldn't remove presence5 from the startup apps ({e})"))?;
+        winreg::delete(RUN_KEY, "presence5").map_err(|e| format!("couldn't remove {} from the startup apps ({e})", presence5::APP_NAME))?;
         log::info!("autostart off");
         Ok(())
     }
@@ -131,7 +131,7 @@ pub fn refresh() {
     if let Some(current) = system::current() {
         if Some(&current) != system::wanted().as_ref() {
             match system::enable() {
-                Ok(()) => log::info!("startup entry updated to this copy of presence5"),
+                Ok(()) => log::info!("startup entry updated to this copy of {}", presence5::APP_NAME),
                 Err(e) => log::warn!("{e}"),
             }
         }

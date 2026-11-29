@@ -1,9 +1,9 @@
 # Builds the payload, and the app and command-line version for Linux and
-# Windows (all in Rust; the old Python app is no longer built). On a tag such as v1.0.3 it also publishes them as a
+# Windows (all in Rust; the old Python app is no longer built). On a tag such as v1.0.4 it also publishes them as a
 # GitHub release, with RELEASE_NOTES.md as the description.
 #
 # Run it by hand from the Actions tab to just get the files, or type a version
-# (such as 1.0.3) when you run it to publish the release v1.0.3 as well.
+# (such as 1.0.4) when you run it to publish the release v1.0.4 as well.
 name: Build
 
 on:
@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "To publish a release too, its version (e.g. 1.0.3). Leave empty to just build."
+        description: "To publish a release too, its version (e.g. 1.0.4). Leave empty to just build."
         required: false
         default: ""
 
@@ -30,12 +30,12 @@ jobs:
         run: |
           curl -sSL -o sdk.zip https://github.com/ps5-payload-dev/sdk/releases/latest/download/ps5-payload-sdk.zip
           sudo unzip -q sdk.zip -d /opt
-      - name: Build presence.elf
+      - name: Build ps5-rich-presence.elf
         run: make -C payload PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
       - uses: actions/upload-artifact@v4
         with:
           name: payload
-          path: payload/presence.elf
+          path: payload/ps5-rich-presence.elf
 
   # The app and the command-line version for Linux. Built in Ubuntu 22.04 so
   # they run on any Linux with glibc 2.35 or newer (2022 on), not only new ones.
@@ -56,8 +56,8 @@ jobs:
       - name: Collect the files
         run: |
           mkdir -p out
-          cp rust/target/release/presence5-app out/presence5-linux
-          cp rust/target/release/presence5-cli out/presence5-linux-cli
+          cp rust/target/release/presence5-app out/ps5-rich-presence-linux
+          cp rust/target/release/presence5-cli out/ps5-rich-presence-linux-cli
       - uses: actions/upload-artifact@v4
         with:
           name: linux
@@ -78,8 +78,8 @@ jobs:
       - name: Collect the files
         run: |
           mkdir -p out
-          cp rust/target/x86_64-pc-windows-gnu/release/presence5-app.exe out/presence5-windows.exe
-          cp rust/target/x86_64-pc-windows-gnu/release/presence5-cli.exe out/presence5-cli.exe
+          cp rust/target/x86_64-pc-windows-gnu/release/presence5-app.exe out/ps5-rich-presence-windows.exe
+          cp rust/target/x86_64-pc-windows-gnu/release/presence5-cli.exe out/ps5-rich-presence-cli.exe
       - uses: actions/upload-artifact@v4
         with:
           name: windows
@@ -99,6 +99,6 @@ jobs:
         with:
           tag_name: ${{ inputs.version != '' && format('v{0}', inputs.version) || github.ref_name }}
           target_commitish: ${{ github.sha }}
-          name: Presence5 ${{ inputs.version != '' && format('v{0}', inputs.version) || github.ref_name }}
+          name: PS5 Rich Presence ${{ inputs.version != '' && format('v{0}', inputs.version) || github.ref_name }}
           body_path: RELEASE_NOTES.md
           files: artifacts/*

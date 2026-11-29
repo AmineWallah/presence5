@@ -23,6 +23,8 @@ pub const PAYLOAD_PORT: u16 = 8000;
 /// The PlayStation logo Discord shows. Discord can only show pictures from a
 /// public web address; the first of these that loads is used.
 pub const CONSOLE_IMAGES: &[&str] = &[
+    "https://raw.githubusercontent.com/3SXOPE/PS5-Rich-Presence-for-Discord/main/assets/ps-logo.png",
+    // The project's earlier name (GitHub forwards it), then the original project.
     "https://raw.githubusercontent.com/3SXOPE/presence5/main/assets/ps-logo.png",
     "https://raw.githubusercontent.com/AmineWallah/presence5/main/assets/ps-logo.png",
     // The same white-on-black look, drawn from the Simple Icons PlayStation mark

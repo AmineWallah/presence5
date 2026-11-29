@@ -11,7 +11,7 @@ use std::time::Duration;
 use ureq::tls::{parse_pem, PemItem, RootCerts, TlsConfig};
 use ureq::Agent;
 
-pub const USER_AGENT: &str = "presence5 (Discord Rich Presence for PS5)";
+pub const USER_AGENT: &str = "PS5-Rich-Presence (Discord Rich Presence for PS5; +https://github.com/3SXOPE/PS5-Rich-Presence-for-Discord)";
 
 /// Why a request didn't give an answer.
 #[derive(Debug)]

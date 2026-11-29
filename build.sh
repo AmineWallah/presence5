@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Builds presence5 on your own PC, so you can test without waiting for GitHub.
+# Builds PS5 Rich Presence on your own PC, so you can test without waiting for GitHub.
 # Everything ends up in the dist/ folder.
 #
 #   ./build.sh              the app, the command-line version and the payload
 #   ./build.sh linux        the app and the command-line version for Linux
 #   ./build.sh windows      the app and the command-line version for Windows (.exe)
-#   ./build.sh payload      presence.elf for the PS5
+#   ./build.sh payload      ps5-rich-presence.elf, the payload for the PS5
 #   ./build.sh python       the old Python app and command-line version for Linux
 #   (several at once also work: ./build.sh linux payload)
 #
@@ -35,9 +35,9 @@ if want linux; then
     need cargo "sudo pacman -S rustup && rustup default stable"
     echo "==> The app and the command-line version for Linux"
     cargo build --release --manifest-path rust/Cargo.toml --features app --bins
-    cp rust/target/release/presence5-app dist/presence5-linux
-    cp rust/target/release/presence5-cli dist/presence5-linux-cli
-    built+=(dist/presence5-linux dist/presence5-linux-cli)
+    cp rust/target/release/presence5-app dist/ps5-rich-presence-linux
+    cp rust/target/release/presence5-cli dist/ps5-rich-presence-linux-cli
+    built+=(dist/ps5-rich-presence-linux dist/ps5-rich-presence-linux-cli)
 fi
 
 if want windows; then
@@ -55,9 +55,9 @@ if want windows; then
         fi
         cargo build --release --manifest-path rust/Cargo.toml --features app --bins --target x86_64-pc-windows-gnu
     fi
-    cp rust/target/x86_64-pc-windows-gnu/release/presence5-app.exe dist/presence5-windows.exe
-    cp rust/target/x86_64-pc-windows-gnu/release/presence5-cli.exe dist/presence5-cli.exe
-    built+=(dist/presence5-windows.exe dist/presence5-cli.exe)
+    cp rust/target/x86_64-pc-windows-gnu/release/presence5-app.exe dist/ps5-rich-presence-windows.exe
+    cp rust/target/x86_64-pc-windows-gnu/release/presence5-cli.exe dist/ps5-rich-presence-cli.exe
+    built+=(dist/ps5-rich-presence-windows.exe dist/ps5-rich-presence-cli.exe)
 fi
 
 if want payload; then
@@ -74,10 +74,10 @@ if want payload; then
         unzip -q -o "$(dirname "$sdk")/sdk.zip" -d "$(dirname "$sdk")"
         rm "$(dirname "$sdk")/sdk.zip"
     fi
-    echo "==> presence.elf"
+    echo "==> ps5-rich-presence.elf"
     make -B -C payload PS5_PAYLOAD_SDK="$sdk"
-    cp payload/presence.elf dist/presence.elf
-    built+=(dist/presence.elf)
+    cp payload/ps5-rich-presence.elf dist/ps5-rich-presence.elf
+    built+=(dist/ps5-rich-presence.elf)
 fi
 
 if want python; then

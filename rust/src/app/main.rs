@@ -1,4 +1,4 @@
-//! presence5: shows what your PS5 is playing on your Discord profile.
+//! PS5 Rich Presence: shows what your PS5 is playing on your Discord profile.
 //! This is the app: a window for the settings, and a tray icon that keeps
 //! presence5 running in the background.
 //!
@@ -23,7 +23,7 @@ fn main() {
     let verbose = has("-v") || has("--verbose");
 
     if has("--version") {
-        println!("presence5 {}", presence5::VERSION);
+        println!("{} {}", presence5::APP_NAME, presence5::VERSION);
         return;
     }
     if has("--window") {
@@ -43,7 +43,7 @@ fn main() {
     }
 
     presence5::logger::init_with_file(verbose, presence5::logger::log_file_path());
-    log::info!("presence5 {} starting{}", presence5::VERSION, if background { " in the background" } else { "" });
+    log::info!("{} {} starting{}", presence5::APP_NAME, presence5::VERSION, if background { " in the background" } else { "" });
     autostart::refresh();
     service::run(background);
 }
