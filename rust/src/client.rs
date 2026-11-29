@@ -258,6 +258,11 @@ impl PresenceClient {
         if let Some(found) = info.clone() {
             let homebrew = param.as_ref().is_some_and(is_homebrew_param);
             let art = self.find_art(title_id, &found, param.as_ref(), homebrew);
+            // A PS5 title whose cover had to be uploaded from the console is
+            // known to nothing online, the PlayStation Store included: homebrew,
+            // whatever its param.json says.
+            let uploaded = art.source.as_deref().is_some_and(|s| s.starts_with("upload"));
+            let homebrew = homebrew || (param.is_some() && uploaded);
             // Game or app: your setting, else the catalog's, else homebrew by its
             // name (covers remembered before kinds existed carry none).
             let kind = self
