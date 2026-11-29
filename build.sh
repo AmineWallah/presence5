@@ -2,11 +2,11 @@
 # Builds presence5 on your own PC, so you can test without waiting for GitHub.
 # Everything ends up in the dist/ folder.
 #
-#   ./build.sh              everything below
-#   ./build.sh linux        the Rust command-line version for Linux
-#   ./build.sh windows      the Rust command-line version for Windows (.exe)
+#   ./build.sh              the app, the command-line version and the payload
+#   ./build.sh linux        the app and the command-line version for Linux
+#   ./build.sh windows      the app and the command-line version for Windows (.exe)
 #   ./build.sh payload      presence.elf for the PS5
-#   ./build.sh python       the current (Python) app and command-line version for Linux
+#   ./build.sh python       the old Python app and command-line version for Linux
 #   (several at once also work: ./build.sh linux payload)
 #
 # One-time setup on CachyOS / Arch:
@@ -18,7 +18,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 targets=("$@")
-[ ${#targets[@]} -eq 0 ] && targets=(linux windows payload python)
+[ ${#targets[@]} -eq 0 ] && targets=(linux windows payload)
 want() { [[ " ${targets[*]} " == *" $1 "* ]]; }
 
 need() {
@@ -33,29 +33,31 @@ built=()
 
 if want linux; then
     need cargo "sudo pacman -S rustup && rustup default stable"
-    echo "==> Rust command-line version for Linux"
-    cargo build --release --manifest-path rust/Cargo.toml
-    cp rust/target/release/presence5-cli dist/presence5-rust-linux-cli
-    built+=(dist/presence5-rust-linux-cli)
+    echo "==> The app and the command-line version for Linux"
+    cargo build --release --manifest-path rust/Cargo.toml --features app --bins
+    cp rust/target/release/presence5-app dist/presence5-linux
+    cp rust/target/release/presence5-cli dist/presence5-linux-cli
+    built+=(dist/presence5-linux dist/presence5-linux-cli)
 fi
 
 if want windows; then
     need cargo "sudo pacman -S rustup && rustup default stable"
     need x86_64-w64-mingw32-gcc "sudo pacman -S mingw-w64-gcc"
-    echo "==> Rust command-line version for Windows"
+    echo "==> The app and the command-line version for Windows"
     if [ "${PRESENCE5_BUILD_STD:-}" = "1" ]; then
         # For machines where the Windows target can't be downloaded: build the
         # standard library from source (needs Rust's library source in place).
-        RUSTC_BOOTSTRAP=1 cargo build --release --manifest-path rust/Cargo.toml \
+        RUSTC_BOOTSTRAP=1 cargo build --release --manifest-path rust/Cargo.toml --features app --bins \
             -Zbuild-std=std,panic_abort --target x86_64-pc-windows-gnu
     else
         if ! rustup target list --installed | grep -qx x86_64-pc-windows-gnu; then
             rustup target add x86_64-pc-windows-gnu
         fi
-        cargo build --release --manifest-path rust/Cargo.toml --target x86_64-pc-windows-gnu
+        cargo build --release --manifest-path rust/Cargo.toml --features app --bins --target x86_64-pc-windows-gnu
     fi
-    cp rust/target/x86_64-pc-windows-gnu/release/presence5-cli.exe dist/presence5-rust-cli.exe
-    built+=(dist/presence5-rust-cli.exe)
+    cp rust/target/x86_64-pc-windows-gnu/release/presence5-app.exe dist/presence5-windows.exe
+    cp rust/target/x86_64-pc-windows-gnu/release/presence5-cli.exe dist/presence5-cli.exe
+    built+=(dist/presence5-windows.exe dist/presence5-cli.exe)
 fi
 
 if want payload; then
@@ -80,13 +82,13 @@ fi
 
 if want python; then
     need uv "sudo pacman -S uv"
-    echo "==> Python app and command-line version for Linux"
+    echo "==> The old Python app and command-line version for Linux"
     uv sync
-    uv run pyinstaller --noconfirm --onefile --windowed --name presence5-linux \
+    uv run pyinstaller --noconfirm --onefile --windowed --name presence5-python-linux \
         --distpath dist --workpath build/pyinstaller --specpath build --paths client client/gui.py
-    uv run pyinstaller --noconfirm --onefile --name presence5-linux-cli \
+    uv run pyinstaller --noconfirm --onefile --name presence5-python-linux-cli \
         --distpath dist --workpath build/pyinstaller --specpath build --paths client client/main.py
-    built+=(dist/presence5-linux dist/presence5-linux-cli)
+    built+=(dist/presence5-python-linux dist/presence5-python-linux-cli)
 fi
 
 echo

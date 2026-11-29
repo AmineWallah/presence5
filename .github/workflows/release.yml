@@ -1,5 +1,5 @@
-# Builds the payload, the Linux and Windows apps, and the Linux and Windows
-# command-line versions. On a tag such as v1.0.3 it also publishes them as a
+# Builds the payload, and the app and command-line version for Linux and
+# Windows (all in Rust; the old Python app is no longer built). On a tag such as v1.0.3 it also publishes them as a
 # GitHub release, with RELEASE_NOTES.md as the description.
 #
 # Run it by hand from the Actions tab to just get the files, or type a version
@@ -37,9 +37,34 @@ jobs:
           name: payload
           path: payload/presence.elf
 
-  # The command-line versions, written in Rust. Both are built on Linux; the
-  # Windows one with the MinGW toolchain, the same way build.sh does it.
-  cli:
+  # The app and the command-line version for Linux. Built in Ubuntu 22.04 so
+  # they run on any Linux with glibc 2.35 or newer (2022 on), not only new ones.
+  linux:
+    runs-on: ubuntu-24.04
+    container: ubuntu:22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the compiler and Rust
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends build-essential curl ca-certificates
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Run the tests
+        run: cargo test --release --locked --manifest-path rust/Cargo.toml --features app
+      - name: Build
+        run: cargo build --release --locked --manifest-path rust/Cargo.toml --features app --bins
+      - name: Collect the files
+        run: |
+          mkdir -p out
+          cp rust/target/release/presence5-app out/presence5-linux
+          cp rust/target/release/presence5-cli out/presence5-linux-cli
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: out/*
+
+  # The same for Windows, built on Linux with the MinGW toolchain (as build.sh does).
+  windows:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -48,55 +73,21 @@ jobs:
           sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
           rustup toolchain install stable --profile minimal --target x86_64-pc-windows-gnu
           rustup default stable
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            rust/target
-          key: cargo-${{ hashFiles('rust/Cargo.lock') }}
-      - name: Run the tests
-        run: cargo test --release --locked --manifest-path rust/Cargo.toml
-      - name: Build for Linux
-        run: cargo build --release --locked --manifest-path rust/Cargo.toml
-      - name: Build for Windows
-        run: cargo build --release --locked --manifest-path rust/Cargo.toml --target x86_64-pc-windows-gnu
+      - name: Build
+        run: cargo build --release --locked --manifest-path rust/Cargo.toml --features app --bins --target x86_64-pc-windows-gnu
       - name: Collect the files
         run: |
           mkdir -p out
-          cp rust/target/release/presence5-cli out/presence5-linux-cli
+          cp rust/target/x86_64-pc-windows-gnu/release/presence5-app.exe out/presence5-windows.exe
           cp rust/target/x86_64-pc-windows-gnu/release/presence5-cli.exe out/presence5-cli.exe
       - uses: actions/upload-artifact@v4
         with:
-          name: cli
+          name: windows
           path: out/*
-
-  # The apps with a window, still in Python.
-  app:
-    strategy:
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            gui: presence5-linux
-            icon: ""
-          - os: windows-latest
-            gui: presence5-windows
-            icon: --icon assets/presence5.ico
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
-      - run: uv sync
-      - name: Build the app
-        run: uv run pyinstaller --noconfirm --onefile --windowed ${{ matrix.icon }} --name ${{ matrix.gui }} --paths client client/gui.py
-      - uses: actions/upload-artifact@v4
-        with:
-          name: app-${{ matrix.os }}
-          path: dist/*
 
   release:
     if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
-    needs: [payload, cli, app]
+    needs: [payload, linux, windows]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4

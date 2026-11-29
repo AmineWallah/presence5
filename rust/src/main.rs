@@ -1,31 +1,12 @@
 //! presence5: shows what your PS5 is playing on your Discord profile.
 //! This is the command-line version.
 
-mod activity;
-mod apps;
-mod artwork;
-mod client;
-mod covers;
-mod difflib;
-mod discord_games;
-mod discord_ipc;
-mod eden;
-mod homebrew;
-mod http;
-mod logger;
-mod media;
-mod ps5;
-mod ps5sx2;
-mod titles;
-#[cfg(test)]
-mod parity;
-
+use presence5::{apps, artwork, client, covers, discord_ipc, logger};
+use presence5::VERSION;
 use client::{Options, PresenceClient, PAYLOAD_PORT, SETUP_ITEMS};
 use std::net::Ipv4Addr;
 use std::process::exit;
 use std::time::Duration;
-
-const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 struct Args {
     ps5_ip: Option<String>,

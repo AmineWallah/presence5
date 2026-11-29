@@ -64,7 +64,11 @@ Settings > Activity Privacy.
 | Windows | Double-click `presence5-windows.exe` |
 
 Enter your PS5's IP address and press **Start**. The game you are playing shows up in the window
-and on your Discord profile within a few seconds.
+and on your Discord profile within a few seconds. The window shows the card the way Discord shows
+it: the picture, the name, the lines under it and the time.
+
+While sharing, the settings fold away (open **Settings** to see them; stop sharing to change
+them).
 
 The other settings are optional:
 
@@ -77,11 +81,27 @@ The other settings are optional:
 | Show with it | Tick the exploit, HEN and tools you use (Relapse, etaHEN, onionHEN, kstuff, ShadowMount+), or type others; they're shown next to the firmware. |
 | Console logo | Public web address of the PlayStation logo to show. Leave empty for the project's own (see [The PlayStation logo](#the-playstation-logo)). |
 | Show "Browsing the menu" | When ticked, Discord shows *Playing PlayStation 5 / Browsing the menu* while you are on the home screen. Untick it to show nothing there. |
+| App icons | Upload an app's own icon when no cover is online. See [Homebrew and app covers](#homebrew-and-app-covers). |
 | Open presence5 when I log in | Opens the app hidden in the tray every time you log in to your PC. See [Starting by itself](#starting-by-itself). |
 | Start sharing as soon as presence5 opens | Presses **Start** for you, with the settings above. |
 
-Closing the window sends the client to the system tray, where it keeps running. Click the tray
-icon to bring the window back, or right-click it and choose **Quit** to exit.
+**This app.** When an app or game is open, its cover and how it's shown can be changed right under
+the card: **Cover** (automatic, the console's icon, the homebrew catalog, Discord, SteamGridDB, the
+Store, Wikipedia, none, or the address of any picture) and **Shown as** (automatic, Playing,
+Browsing, Watching, Listening to). The choice is saved for that app and used straight away.
+
+Closing the window leaves presence5 running in the system tray. Click the tray icon to bring the
+window back, or right-click it for **Start**/**Stop** and **Quit**. The window closes completely,
+so while presence5 is in the tray it uses about 15 MB of memory. On a desktop without a tray,
+closing the window quits.
+
+The app's log is `~/.cache/presence5/presence5.log` on Linux and
+`%LOCALAPPDATA%\presence5\presence5.log` on Windows (the previous run's is `presence5.old.log`).
+Include it when reporting an issue.
+
+Settings are kept in `~/.config/presence5/settings.json` on Linux and
+`%APPDATA%\presence5\settings.json` on Windows. The first time, the new app takes over the settings
+of the earlier (1.0.2 and older) app.
 
 #### Starting by itself
 
@@ -101,9 +121,7 @@ version, open it once and the entry is updated. Untick the option to remove the 
 
 #### CLI
 
-The command-line version is written in Rust: it uses about a quarter of the memory and processor
-time of the app, and it can show covers for homebrew that has none online (see
-[Homebrew and app covers](#homebrew-and-app-covers)).
+The same as the app, without a window, for running in a terminal or as a service.
 
 ```sh
 # Linux
@@ -157,27 +175,31 @@ This produces `payload/presence.elf`.
 `build.sh` builds everything into `dist/` on Linux, without waiting for GitHub:
 
 ```sh
-./build.sh              # everything
-./build.sh linux        # the Rust command-line version for Linux
-./build.sh windows      # the Rust command-line version for Windows
+./build.sh              # everything below but python
+./build.sh linux        # the app and the command-line version for Linux
+./build.sh windows      # the app and the command-line version for Windows
 ./build.sh payload      # presence.elf (downloads the PS5 Payload SDK once)
-./build.sh python       # the Python app and command-line version for Linux
+./build.sh python       # the old Python app (1.0.2 and older), for comparison
 ```
 
 The first lines of `build.sh` list the packages it needs on CachyOS / Arch.
 
-### Command-line version (Rust)
+### App and command-line version (Rust)
 
 You need [Rust](https://rustup.rs).
 
 ```sh
-cargo build --release --manifest-path rust/Cargo.toml
-# -> rust/target/release/presence5-cli
+cargo build --release --manifest-path rust/Cargo.toml --features app --bins
+# -> rust/target/release/presence5-app (the app) and presence5-cli
 ```
 
-### App (Python)
+Without `--features app` only the command-line version is built, without the window and tray
+libraries.
 
-You need Python 3.10 or newer and [uv](https://docs.astral.sh/uv/).
+### The old Python app
+
+The app and command-line version up to 1.0.2 were written in Python; the code is still in
+`client/`, but it's no longer released and doesn't have the newer features. You need Python 3.10 or newer and [uv](https://docs.astral.sh/uv/).
 
 ```sh
 uv sync
@@ -199,8 +221,9 @@ then builds `presence5-windows.exe` and `presence5-cli.exe` into `dist\`.
 
 ### Automatic builds
 
-`.github/workflows/release.yml` builds the payload, the Linux and Windows apps, and the Linux and
-Windows command-line versions on GitHub.
+`.github/workflows/release.yml` builds the payload, and the app and command-line version for Linux
+and Windows, on GitHub. The Linux ones are built on Ubuntu 22.04, so they run on any Linux with glibc
+2.35 or newer.
 Pushing a tag such as `v1.0.0` also publishes them as a release, described by `RELEASE_NOTES.md`.
 It can also be run by hand from the Actions tab (**Build › Run workflow**): leave the version empty
 to just get the files, or type one, such as `1.0.3`, to publish that release too.
@@ -254,8 +277,6 @@ wide; if Discord crops yours badly, switch to Icon.
 
 ## Homebrew and app covers
 
-*This section is about the command-line version.*
-
 **Homebrew or game?** An app counts as homebrew when its `param.json` has no SDK version, when it's
 listed in the [PS5 homebrew catalog](https://github.com/darkxex/ps5-homebrew-catalog), or when no
 online source knew its cover. Homebrew is never matched by name against Discord or SteamGridDB, so
@@ -263,7 +284,7 @@ an app called *BlackBox* can't pick up a game's cover. The catalog's category de
 games show as *Playing*, video apps as *Watching*, music apps as *Listening to*, and everything
 else as *PlayStation 5 / Browsing* the app.
 
-**The console's own icon.** With `--upload-covers`, an app that has no cover online gets the icon
+**The console's own icon.** With **App icons** ticked in the app (or `--upload-covers`), an app that has no cover online gets the icon
 the console shows for it. The payload reads `icon0.png` from the console and uploads it to a
 temporary file host, in this order:
 
@@ -289,7 +310,8 @@ covers after 30 days, apps with no cover after 3 days, uploads when they expire.
 
 **Your own choice for one app.** If an app still gets the wrong cover or the wrong card, set it once
 and it's remembered (in `~/.config/presence5/apps.json`, or `%APPDATA%\presence5\apps.json` on
-Windows):
+Windows). In the app, use **Cover** and **Shown as** under the card while the app is open. In the
+command-line version:
 
 ```sh
 presence5-cli --app-cover PPSA99059=console      # always the console's icon
@@ -484,6 +506,8 @@ repository with Presence5 and its logo; see [its README](payload-manager/README.
 - [ps5-homebrew-catalog](https://github.com/darkxex/ps5-homebrew-catalog) by darkxex, for homebrew
   icons and categories.
 - [BearSSL](https://bearssl.org) by Thomas Pornin (MIT), for the payload's HTTPS uploads.
+- [egui](https://github.com/emilk/egui) (MIT/Apache 2.0) for the app's window, [ksni](https://github.com/iovxw/ksni)
+  for its Linux tray icon and [tray-icon](https://github.com/tauri-apps/tray-icon) for its Windows one.
 - [ps5upload](https://github.com/phantomptr/ps5upload) by phantomptr, whose payload showed how to
   use BearSSL on the PS5.
 - [0x0.st](https://0x0.st), [litterbox](https://litterbox.catbox.moe) and [uguu.se](https://uguu.se),

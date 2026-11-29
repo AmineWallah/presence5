@@ -1032,6 +1032,37 @@ impl PresenceClient {
     pub fn close(&mut self) {
         self.ipc.close();
     }
+
+    /// The card as it is (or is about to be) on Discord, for the app's window:
+    /// with the firmware line and buttons it's sent with.
+    pub fn activity(&self) -> Option<Value> {
+        let mut a = self.with_setup(self.desired.as_ref());
+        if let Some(Value::Object(m)) = a.as_mut() {
+            if !self.buttons_ok {
+                m.remove("buttons");
+            }
+        }
+        a
+    }
+
+    /// Your saved settings for one app (cover and kind), "auto" when unset.
+    pub fn app_settings(&self, title_id: &str) -> crate::apps::AppSettings {
+        self.apps.get(title_id).cloned().unwrap_or_default()
+    }
+
+    /// Changes one app's cover or kind while running: saves it, and builds
+    /// the card again on the next check.
+    pub fn set_app(&mut self, title_id: &str, what: &str, value: &str) -> Result<(), String> {
+        self.apps.set(title_id, what, value)?;
+        self.apps.save().map_err(|e| format!("couldn't save your app settings: {e}"))?;
+        let id = title_id.trim().to_uppercase();
+        log::info!("{id}: {what} set to {value}");
+        self.title_cache.remove(&id);
+        self.kinds.remove(&id);
+        self.previous = Seen::Unset;
+        self.synced = false;
+        Ok(())
+    }
 }
 
 /// An optional value for the log: "None" or the text in quotes.

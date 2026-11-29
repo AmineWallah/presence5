@@ -5,6 +5,13 @@ use std::io::Write;
 
 struct Logger {
     level: LevelFilter,
+    /// Also written here (the app, which has no terminal on Windows).
+    file: Option<std::sync::Mutex<std::fs::File>>,
+}
+
+/// Where the app keeps its log: presence5.log next to the remembered covers.
+pub fn log_file_path() -> Option<std::path::PathBuf> {
+    crate::covers::cache_dir().map(|d| d.join("presence5.log"))
 }
 
 impl Log for Logger {
@@ -22,12 +29,17 @@ impl Log for Logger {
             Level::Info => "INFO",
             Level::Debug | Level::Trace => "DEBUG",
         };
-        // "presence5::media" -> "media"
-        let module = record.target().rsplit("::").next().unwrap_or("presence5");
-        let module = if module == "presence5" || module == "client" { "main" } else { module };
+        // "presence5::media" -> "media", "presence5_app::tray::imp" -> "tray"
+        let module = record.target().split("::").nth(1).unwrap_or("main");
+        let module = if module == "client" { "main" } else { module };
         let now = chrono::Local::now().format("%H:%M:%S");
-        let mut err = std::io::stderr().lock();
-        let _ = writeln!(err, "{now} {level} {module}: {}", record.args());
+        let line = format!("{now} {level} {module}: {}\n", record.args());
+        let _ = std::io::stderr().lock().write_all(line.as_bytes());
+        if let Some(file) = &self.file {
+            if let Ok(mut f) = file.lock() {
+                let _ = f.write_all(line.as_bytes());
+            }
+        }
     }
 
     fn flush(&self) {}
@@ -35,7 +47,22 @@ impl Log for Logger {
 
 pub fn init(verbose: bool) {
     let level = if verbose { LevelFilter::Debug } else { LevelFilter::Info };
-    let _ = log::set_boxed_logger(Box::new(Logger { level }));
+    let _ = log::set_boxed_logger(Box::new(Logger { level, file: None }));
+    log::set_max_level(level);
+}
+
+/// Like init, and also writes the log to `path`, started fresh each run (the
+/// previous run's log is kept as presence5.old.log).
+pub fn init_with_file(verbose: bool, path: Option<std::path::PathBuf>) {
+    let level = if verbose { LevelFilter::Debug } else { LevelFilter::Info };
+    let file = path.and_then(|p| {
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::rename(&p, p.with_extension("old.log"));
+        std::fs::File::create(&p).ok()
+    });
+    let _ = log::set_boxed_logger(Box::new(Logger { level, file: file.map(std::sync::Mutex::new) }));
     log::set_max_level(level);
 }
 
