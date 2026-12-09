@@ -29,11 +29,29 @@ CFLAGS := -Wall -Werror -g
 
 all: $(ELF)
 
-$(ELF): ./server.c
-	$(CC) $(CFLAGS) -o $@ $^ -lSceSystemService
+# BearSSL (third_party/bearssl, MIT), for the HTTPS upload of icons. Built once
+# into a static library; the link only takes the parts upload.c uses.
+BEARSSL     := third_party/bearssl
+BEARSSL_SRC := $(sort $(wildcard $(BEARSSL)/src/*/*.c))
+BEARSSL_OBJ := $(patsubst $(BEARSSL)/src/%.c,build/bearssl/%.o,$(BEARSSL_SRC))
+BEARSSL_LIB := build/libbearssl.a
+
+SRCS    := server.c disc.c eden.c upload.c trust_anchors.c
+HEADERS := disc.h eden.h upload.h trust_anchors.h
+
+$(ELF): $(SRCS) $(HEADERS) $(BEARSSL_LIB)
+	$(CC) $(CFLAGS) -I$(BEARSSL)/inc -o $@ $(SRCS) $(BEARSSL_LIB) -lSceSystemService -lkernel_sys
+
+build/bearssl/%.o: $(BEARSSL)/src/%.c
+	@mkdir -p $(dir $@)
+	@$(CC) -std=c11 -D_DEFAULT_SOURCE -w -O2 -I$(BEARSSL)/inc -I$(BEARSSL)/src -c -o $@ $<
+
+$(BEARSSL_LIB): $(BEARSSL_OBJ)
+	rm -f $@
+	$(AR) rcs $@ $^
 
 clean:
-	rm -f $(ELF)
+	rm -rf $(ELF) build
 
 test: $(ELF)
 	$(PS5_DEPLOY) -h $(PS5_HOST) -p $(PS5_PORT) $^

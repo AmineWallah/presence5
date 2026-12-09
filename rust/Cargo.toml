@@ -1,0 +1,70 @@
+[package]
+name = "presence5"
+version = "0.4.0-beta"
+edition = "2021"
+description = "Discord Rich Presence for the PS5"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/AmineWallah/presence5"
+
+[lib]
+name = "presence5"
+path = "src/lib.rs"
+
+# The command-line version.
+[[bin]]
+name = "presence5-cli"
+path = "src/main.rs"
+
+# The app: a window, and a tray icon that keeps it running in the background.
+# Built with --features app (it needs the window and tray libraries below).
+[[bin]]
+name = "presence5-app"
+path = "src/app/main.rs"
+required-features = ["app"]
+
+[features]
+app = ["dep:eframe", "dep:image", "dep:ksni", "dep:tray-icon", "dep:windows-sys"]
+
+[dependencies]
+# Web requests with their own certificate list built in (no system certificates needed).
+ureq = { version = "3", features = ["json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+regex = "1"
+unicode-normalization = "0.1"
+hmac = "0.12"
+sha1 = "0.10"
+log = { version = "0.4", features = ["std"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+# For the app only.
+eframe = { version = "0.37", optional = true, default-features = false, features = ["glow", "default_fonts", "clipboard", "x11", "wayland"] }
+image = { version = "0.25", optional = true, default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The tray icon on Linux (KDE's StatusNotifierItem, over D-Bus; no GTK needed).
+ksni = { version = "0.3", optional = true, default-features = false, features = ["async-io", "blocking"] }
+
+[target.'cfg(windows)'.dependencies]
+tray-icon = { version = "0.27", optional = true }
+windows-sys = { version = "0.61", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Registry",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+# The icon in the Windows programs.
+embed-resource = "3"
+
+[profile.release]
+# Small rather than fast: presence5 mostly waits on the network, and smaller
+# code means less memory (about 1.5 MB less for the part in the tray).
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

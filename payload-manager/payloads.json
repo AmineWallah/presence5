@@ -1,0 +1,20 @@
+{
+  "name": "presence5",
+  "icons_url": "icons.json",
+  "payloads": [
+    {
+      "id": "presence5",
+      "name": "presence5",
+      "filename": "presence5_v0.4.0-beta.elf",
+      "url": "https://github.com/AmineWallah/presence5/releases/download/v0.4.0-beta/presence.elf",
+      "description": "Shows what you're playing or watching on your PS5 as Discord Rich Presence (needs the PC app).",
+      "version": "v0.4.0-beta",
+      "last_update": "2026-11-29",
+      "category": "Utilities",
+      "author": "AmineWallah",
+      "icon_key": "presence5",
+      "source": "https://github.com/AmineWallah/presence5/releases",
+      "details_url": "https://raw.githubusercontent.com/AmineWallah/presence5/main/README.md"
+    }
+  ]
+}
