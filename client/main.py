@@ -2,7 +2,8 @@ from certs import ensure_ca_certs
 ensure_ca_certs()
 from ps5 import (fetch_state, GameState, ConsoleUnreachable, fetch_param, fetch_disc, DiscInfo,
                  fetch_firmware)
-from titles import TitleInfo, title_from_param, lookup_ps4_title, store_image_for
+from titles import (TitleInfo, title_from_param, lookup_ps4_title, store_image_for, lookup_patch_site,
+                    find_icon_by_name)
 from discord_games import GameList
 from artwork import find_artwork, ArtworkError, KINDS as ART_KINDS
 from homebrew import homebrew_icon
@@ -182,6 +183,13 @@ class PresenceClient:
             info = lookup_ps4_title(title_id)
             source = "metadata service"
 
+        # 3. PROSPEROPatches (PS5) / ORBISPatches (PS4), for a name the Sony
+        #    services did not give.
+        if info is None:
+            log.debug("no title info for %s, trying the patch sites", title_id)
+            info = lookup_patch_site(title_id)
+            source = "patch site"
+
         # Artwork, by the name found above. The first source with a picture wins.
         if info is not None:
             art, art_source = None, None
@@ -216,6 +224,17 @@ class PresenceClient:
             if not art:
                 art = store_image_for(param) if param is not None else info.image_url
                 art_source = "store" if art else None
+            # e. PROSPEROPatches (PS5) / ORBISPatches (PS4), by title ID, then f. the
+            #    same game under another region's title ID, by name. Not for homebrew
+            #    or emulator tiles: their IDs aren't the games the sites list.
+            retail = not emulator and not is_eden(title_id) and art_source != "homebrew catalog"
+            if not art and retail:
+                site = lookup_patch_site(title_id)
+                if site is not None and site.image_url:
+                    art, art_source = site.image_url, "patch site"
+            if not art and retail:
+                art = find_icon_by_name(title_id, info.name)
+                art_source = "patch site, matched by name" if art else None
             info = TitleInfo(name=info.name, image_url=art)
             source += f", artwork from {art_source or 'nowhere'}"
 

@@ -1,4 +1,4 @@
-// Puts the icon and the name ("PS5 Rich Presence", shown by Task Manager and
+// Puts the icon and the name ("presence5", shown by Task Manager and
 // the file's Properties) into the Windows programs. Does nothing elsewhere.
 use std::path::PathBuf;
 
@@ -23,8 +23,8 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "FileDescription", "PS5 Rich Presence"
-      VALUE "ProductName", "PS5 Rich Presence"
+      VALUE "FileDescription", "presence5"
+      VALUE "ProductName", "presence5"
       VALUE "FileVersion", "{version}"
       VALUE "ProductVersion", "{version}"
       VALUE "LegalCopyright", "GPL-3.0-or-later"

@@ -22,6 +22,7 @@ from artwork import KINDS as ART_KINDS
 from version import __version__
 from logo import LOGO_PNG
 from main import SETUP_ITEMS, MENU_TEXT, PAYLOAD_PORT, PresenceClient
+from titles import USER_AGENT
 
 log = logging.getLogger(__name__)
 
@@ -109,7 +110,8 @@ class Worker(QThread):
 def download(url: str) -> bytes:
     """Fetch an image. Returns empty bytes on any failure."""
     try:
-        with urllib.request.urlopen(url, timeout=5) as response:
+        request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        with urllib.request.urlopen(request, timeout=5) as response:
             return response.read()
     except (OSError, ValueError) as e:
         log.warning("could not download cover image: %r", e)

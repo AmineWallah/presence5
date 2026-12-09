@@ -1,13 +1,9 @@
-# PS5 Rich Presence for Discord
+# Presence5
 
-**Version 1.0.4** · [Release notes](RELEASE_NOTES.md) · formerly *presence5*
-
-Discord Rich Presence for jailbroken PS5s: shows the game you're playing, the homebrew app you're
-in, or the PS2 / Switch game in your emulator on your Discord profile. A payload on the console
-works with a lightweight app (Linux and Windows) on your PC.
-
-Based on [presence5](https://github.com/AmineWallah/presence5) by AmineWallah, and rewritten in Rust
-since 1.0.3.
+A PlayStation 5 payload that works alongside a desktop client to display your game activity on
+Discord through its Rich Presence feature: the game you're playing, the homebrew app you're in, or
+the PS2 / Switch game in your emulator. The client is a lightweight app (Linux and Windows) written
+in Rust.
 
 | Client preview | Discord preview |
 | :---: | :---: |
@@ -23,9 +19,9 @@ be more than happy to fix any issues that come up, so feel free to open one.
 
 ### What you will need
 
-- The latest payload (`ps5-rich-presence.elf`) and app from the
-  [releases page](https://github.com/3SXOPE/PS5-Rich-Presence-for-Discord/releases). Either the app
-  or the command-line version will do the job.
+- The latest payload (`presence.elf`) and client from the
+  [releases page](https://github.com/AmineWallah/presence5/releases). Either the app (GUI) or the
+  CLI will do the job.
 - A jailbroken PS5 with an ELF loader.
 - The Discord desktop app, open on the same PC as the client. The browser version will not work.
 - Your PS5 and your PC on the same local network.
@@ -34,12 +30,12 @@ be more than happy to fix any issues that come up, so feel free to open one.
 ### 1. Load the payload on the PS5
 **It is VERY RECOMMENDED to load it with PS5 Payload Manager, but if you do not have access to it:**
 
-Send `ps5-rich-presence.elf` to your ELF loader, which usually listens on port 9021. Replace `<PS5_IP>`
+Send `presence.elf` to your ELF loader, which usually listens on port 9021. Replace `<PS5_IP>`
 with your console's IP address, found on the PS5 under
 Settings > Network > Connection Status > View Connection Status.
 
 ```sh
-nc -q0 <PS5_IP> 9021 < ps5-rich-presence.elf
+nc -q0 <PS5_IP> 9021 < presence.elf
 ```
 
 If your version of `nc` does not accept `-q0`, use `-N` or `-w 1` in its place.
@@ -64,8 +60,8 @@ Settings > Activity Privacy.
 
 | System | How to start it |
 | --- | --- |
-| Linux | `chmod +x ps5-rich-presence-linux`, then `./ps5-rich-presence-linux` |
-| Windows | Double-click `ps5-rich-presence-windows.exe` |
+| Linux | `chmod +x presence5-linux-gui`, then `./presence5-linux-gui` |
+| Windows | Double-click `presence5-windows-gui.exe` |
 
 Enter your PS5's IP address and press **Start**. The game you are playing shows up in the window
 and on your Discord profile within a few seconds. The window shows the card the way Discord shows
@@ -86,15 +82,15 @@ The other settings are optional:
 | Console logo | Public web address of the PlayStation logo to show. Leave empty for the project's own (see [The PlayStation logo](#the-playstation-logo)). |
 | Show "Browsing the menu" | When ticked, Discord shows *Playing PlayStation 5 / Browsing the menu* while you are on the home screen. Untick it to show nothing there. |
 | App icons | Upload an app's own icon when no cover is online. See [Homebrew and app covers](#homebrew-and-app-covers). |
-| Open PS5 Rich Presence when I log in | Opens the app hidden in the tray every time you log in to your PC. See [Starting by itself](#starting-by-itself). |
+| Open presence5 when I log in | Opens the app hidden in the tray every time you log in to your PC. See [Starting by itself](#starting-by-itself). |
 | Start sharing as soon as it opens | Presses **Start** for you, with the settings above. |
 
 **This app.** When an app or game is open, its cover and how it's shown can be changed right under
 the card: **Cover** (automatic, the console's icon, the homebrew catalog, Discord, SteamGridDB, the
-Store, Wikipedia, none, or the address of any picture) and **Shown as** (automatic, Playing,
+Store, PROSPEROPatches / ORBISPatches, Wikipedia, none, or the address of any picture) and **Shown as** (automatic, Playing,
 Browsing, Watching, Listening to). The choice is saved for that app and used straight away.
 
-Closing the window leaves PS5 Rich Presence running in the system tray. Click the tray icon to bring the
+Closing the window leaves presence5 running in the system tray. Click the tray icon to bring the
 window back, or right-click it for **Start**/**Stop** and **Quit**. The window closes completely,
 so while it's in the tray it uses about 10 MB of memory. On a desktop without a tray,
 closing the window quits.
@@ -110,13 +106,13 @@ project's earlier name, so upgrading keeps everything.
 
 #### Starting by itself
 
-Tick both **Startup** options and PS5 Rich Presence runs without you opening it: when you log in to your
+Tick both **Startup** options and presence5 runs without you opening it: when you log in to your
 PC it opens hidden in the tray and starts sharing. If the PS5 or Discord isn't on yet, it keeps
 waiting for them.
 
 - **Linux:** adds `presence5.desktop` to `~/.config/autostart`, which KDE, GNOME, Xfce, Cinnamon
   and other desktops open at login. It shows up in your desktop's autostart settings.
-- **Windows:** adds PS5 Rich Presence to your startup apps (Task Manager › Startup apps, or Settings ›
+- **Windows:** adds presence5 to your startup apps (Task Manager › Startup apps, or Settings ›
   Apps › Startup), for your account only. No administrator rights needed.
 
 Put the program somewhere it will stay (not a folder you clean out, like Downloads) before you
@@ -130,11 +126,11 @@ The same as the app, without a window, for running in a terminal or as a service
 
 ```sh
 # Linux
-chmod +x ps5-rich-presence-linux-cli
-./ps5-rich-presence-linux-cli <PS5_IP>
+chmod +x presence5-linux-cli
+./presence5-linux-cli <PS5_IP>
 
 # Windows
-ps5-rich-presence-cli.exe <PS5_IP>
+presence5-windows-cli.exe <PS5_IP>
 ```
 
 | Option | Description |
@@ -150,7 +146,7 @@ ps5-rich-presence-cli.exe <PS5_IP>
 | `--logo-url URL` | Public web address of the PlayStation logo to show. |
 | `--upload-covers` | When no cover is found online, put the app's own icon from the console online for a while, so Discord can show it. Off unless set. See [Homebrew and app covers](#homebrew-and-app-covers). |
 | `--forget-covers` | Forget the remembered covers, so every cover is looked up again. |
-| `--app-cover TITLEID=SOURCE` | Always take this app's cover from one place: `auto`, `console`, `catalog`, `discord`, `steamgriddb`, `store`, `wikipedia`, `none`, or an `https://` address of a picture. Saved. |
+| `--app-cover TITLEID=SOURCE` | Always take this app's cover from one place: `auto`, `console`, `catalog`, `discord`, `steamgriddb`, `store`, `patches`, `wikipedia`, `none`, or an `https://` address of a picture. Saved. |
 | `--app-kind TITLEID=KIND` | Show this app as `game` (Playing), `app` (Browsing), `watch` (Watching), `listen` (Listening) or `auto`. Saved. |
 | `--app-settings` | List your saved app settings. |
 | `--poster-test NAME` | Show how a disc name is read and what each poster source answers, then exit. |
@@ -173,7 +169,7 @@ export PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
 make -C payload
 ```
 
-This produces `payload/ps5-rich-presence.elf`.
+This produces `payload/presence.elf`.
 
 ### On your own PC, in one go
 
@@ -183,7 +179,7 @@ This produces `payload/ps5-rich-presence.elf`.
 ./build.sh              # everything below but python
 ./build.sh linux        # the app and the command-line version for Linux
 ./build.sh windows      # the app and the command-line version for Windows
-./build.sh payload      # ps5-rich-presence.elf (downloads the PS5 Payload SDK once)
+./build.sh payload      # presence.elf (downloads the PS5 Payload SDK once)
 ./build.sh python       # the old Python app (1.0.2 and older), for comparison
 ```
 
@@ -203,8 +199,8 @@ libraries.
 
 ### The old Python app
 
-The app and command-line version up to 1.0.2 were written in Python; the code is still in
-`client/`, but it's no longer released and doesn't have the newer features. You need Python 3.10 or newer and [uv](https://docs.astral.sh/uv/).
+The client was first written in Python; that code is still in `client/`. It isn't built for
+releases any more and doesn't have the newest features (see the Rust client above). You need Python 3.10 or newer and [uv](https://docs.astral.sh/uv/).
 
 ```sh
 uv sync
@@ -213,25 +209,20 @@ uv sync
 uv run client/gui.py
 uv run client/main.py <PS5_IP>
 
-# Build standalone executables into dist/
-uv run pyinstaller --onefile --windowed --name presence5 client/gui.py
-uv run pyinstaller --onefile --name presence5-cli client/main.py
+# Build standalone executables into client/dist/ (use "windows" in the names on Windows)
+uv run pyinstaller --onefile --windowed --name presence5-linux-gui --distpath client/dist --workpath client/build --specpath client/build client/gui.py
+uv run pyinstaller --onefile --name presence5-linux-cli --distpath client/dist --workpath client/build --specpath client/build client/main.py
 ```
 
 Executables are built for the system you run the build on, so the Windows ones have to be built
 on Windows and the Linux ones on Linux.
 
-On Windows, double-click `build-windows.bat`. It installs uv if needed (uv fetches Python by itself),
-then builds `presence5-windows.exe` and `presence5-cli.exe` into `dist\`.
-
 ### Automatic builds
 
-`.github/workflows/release.yml` builds the payload, and the app and command-line version for Linux
-and Windows, on GitHub. The Linux ones are built on Ubuntu 22.04, so they run on any Linux with glibc
-2.35 or newer.
-Pushing a tag such as `v1.0.0` also publishes them as a release, described by `RELEASE_NOTES.md`.
-It can also be run by hand from the Actions tab (**Build › Run workflow**): leave the version empty
-to just get the files, or type one, such as `1.0.3`, to publish that release too.
+GitHub Actions (`.github/workflows/build.yml`) builds the payload and the Rust app and CLI for
+Linux and Windows on every push and pull request; the files are attached to each run. The Linux
+ones are built on Ubuntu 22.04, so they run on any Linux with glibc 2.35 or newer. Pushing a `v*`
+tag also creates a draft release with all five files.
 
 ## How it looks on Discord
 
@@ -265,6 +256,12 @@ The client looks for a picture of the game in this order:
    [dgdb](https://github.com/teyd/dgdb), a daily mirror of it.
 3. **SteamGridDB**, if you've set a key (see below).
 4. **The PlayStation Store cover**, as described under [How the titles are resolved](#how-the-titles-are-resolved).
+5. **[PROSPEROPatches](https://prosperopatches.com/) (PS5) or [ORBISPatches](https://orbispatches.com/)
+   (PS4)**, by title ID. If that title ID has no icon there, the game's name is searched on the
+   same site, and the icon of the closest match (usually the same game in another region) is used.
+   Numbers in the name must match, so *Grand Theft Auto V* never gets *Grand Theft Auto VI*'s icon.
+   Not used for homebrew, whose title IDs aren't the games the sites list.
+6. **The game's Wikipedia article**, by name.
 
 If none of them has a picture, the PlayStation logo is shown instead. The command-line version can
 show the app's own icon from the console first; see [Homebrew and app covers](#homebrew-and-app-covers).
@@ -319,10 +316,10 @@ Windows). In the app, use **Cover** and **Shown as** under the card while the ap
 command-line version:
 
 ```sh
-ps5-rich-presence-cli --app-cover PPSA99059=console      # always the console's icon
-ps5-rich-presence-cli --app-cover PPSA11453=https://example.com/blackbox.png
-ps5-rich-presence-cli --app-kind PPSA11453=app           # show as Browsing
-ps5-rich-presence-cli --app-cover PPSA99059=auto         # back to the usual order
+presence5-cli --app-cover PPSA99059=console      # always the console's icon
+presence5-cli --app-cover PPSA11453=https://example.com/blackbox.png
+presence5-cli --app-kind PPSA11453=app           # show as Browsing
+presence5-cli --app-cover PPSA99059=auto         # back to the usual order
 ```
 
 The title ID is in the log when the app starts, e.g. `app started: BlackBox (PPSA11453, …)`.
@@ -427,7 +424,7 @@ When the PS5's disc player (`NPXS40140`) is open, the client asks the payload ab
     3*, *The Complete First Season*).
 
   To see how a name is read and what each source answers, run
-  `ps5-rich-presence-cli --poster-test "Dexter S5 D1"`.
+  `presence5-cli --poster-test "Dexter S5 D1"`.
 - **Series.** The season and disc go on the card's last line, e.g. *Season 3 · Disc 1 ·
   Blu-ray*. Which episode is playing isn't something the console reports, so episode names
   aren't shown.
@@ -472,14 +469,16 @@ that into a name and a cover image by trying these sources in order:
    content ID found in it.
 2. **Sony's title metadata service, looked up by title ID.** This covers PS4 games, which have no
    `param.json`.
-3. **The title ID on its own,** if neither of the above returns anything.
+3. **[PROSPEROPatches](https://prosperopatches.com/) (PS5) or [ORBISPatches](https://orbispatches.com/)
+   (PS4), looked up by title ID,** for a name the first two left out. Only the title ID is sent.
+4. **The title ID on its own,** if none of the above returns anything.
 
-The name found in step 1 or 2 is then used to find the game's artwork, as described under
+The name found in steps 1 to 3 is then used to find the game's artwork, as described under
 [Game artwork](#game-artwork); the store cover is the last resort.
 
 Results are remembered while the client is running, so each game is only looked up once.
 
-The two Sony services used here are not officially documented. If they change, names or covers
+None of these services are officially documented. If they change, names or covers
 may stop appearing until the client is updated. Game detection and the timer do not depend on
 them.
 
@@ -490,17 +489,17 @@ is the app's window and tray icon and the Windows programs' icon.
 
 [PS5 Payload Manager](https://github.com/itsPLK/ps5-payload-manager) takes payload icons from the
 repository a payload comes from, not from the payload file. `payload-manager/` is a ready
-repository with PS5 Rich Presence and its logo; see [its README](payload-manager/README.md).
+repository with presence5 and its logo; see [its README](payload-manager/README.md).
 
 ## Credits
 
-- [presence5](https://github.com/AmineWallah/presence5) by AmineWallah, the original project this is
-  built on.
 - [PS5 Payload SDK](https://github.com/ps5-payload-dev/sdk) by John Törnblom, used to build the
   payload.
 - [etaHEN](https://github.com/etaHEN/etaHEN) by LightningMods, whose Discord RPC server this
   payload's game detection is based on.
 - [PS5 Payload Manager](https://github.com/itsPLK/ps5-payload-manager) by itsPLK.
+- [PROSPEROPatches](https://prosperopatches.com/) and [ORBISPatches](https://orbispatches.com/),
+  used as a fallback for game names and covers.
 - [SteamGridDB](https://www.steamgriddb.com) for game artwork.
 - [dgdb](https://github.com/teyd/dgdb) by teyd, a daily mirror of Discord's game list.
 - [PS5SX2](https://github.com/Swordpdf/PS5SX2) by Sword, whose settings page says which PS2 game
@@ -525,9 +524,12 @@ repository with PS5 Rich Presence and its logo; see [its README](payload-manager
   [AniList](https://anilist.co), [TVmaze](https://www.tvmaze.com) and Wikipedia.
 - Fallback PlayStation logo from [dashboard-icons](https://github.com/homarr-labs/dashboard-icons)
   (Apache 2.0).
-  - Built with help from [Claude](https://claude.ai) by Anthropic.
+
+The Rust client, the app and the newer features (homebrew covers, per-app choices, the tray) are
+by [3SXOPE](https://github.com/3SXOPE), built with help from [Claude](https://claude.ai) by
+Anthropic.
 
 ## License
 
-PS5 Rich Presence is released under the GNU General Public License, version 3 or later. See
+Presence5 is released under the GNU General Public License, version 3 or later. See
 [LICENSE](./LICENSE) for the full text.

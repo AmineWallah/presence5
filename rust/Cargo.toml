@@ -1,10 +1,10 @@
 [package]
 name = "presence5"
-version = "1.0.4"
+version = "0.4.0-beta"
 edition = "2021"
 description = "Discord Rich Presence for the PS5"
 license = "GPL-3.0-or-later"
-repository = "https://github.com/3SXOPE/PS5-Rich-Presence-for-Discord"
+repository = "https://github.com/AmineWallah/presence5"
 
 [lib]
 name = "presence5"

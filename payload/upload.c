@@ -180,7 +180,7 @@ static int https_post(const char *host, const char *path, const unsigned char *b
 
     char head[512];
     int head_len = snprintf(head, sizeof(head),
-                            "POST %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: PS5-Rich-Presence\r\nAccept: */*\r\n"
+                            "POST %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: presence5\r\nAccept: */*\r\n"
                             "Content-Type: multipart/form-data; boundary=" BOUNDARY "\r\n"
                             "Content-Length: %zu\r\nConnection: close\r\n\r\n",
                             path, host, body_len);

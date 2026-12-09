@@ -1,0 +1,122 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # The app (a window plus a tray icon) and the CLI, both in Rust. The Linux
+  # ones are built on the oldest supported Ubuntu, so they also run on distros
+  # with an older glibc than the build machine's (2.35 and newer).
+  linux:
+    name: Build (linux)
+    runs-on: ubuntu-24.04
+    container: ubuntu:22.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the compiler and Rust
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends build-essential curl ca-certificates
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Test
+        run: cargo test --release --locked --manifest-path rust/Cargo.toml --features app
+
+      - name: Build
+        run: cargo build --release --locked --manifest-path rust/Cargo.toml --features app --bins
+
+      - name: Smoke test CLI
+        run: rust/target/release/presence5-cli --help
+
+      - name: Collect
+        run: |
+          mkdir -p dist
+          cp rust/target/release/presence5-app dist/presence5-linux-gui
+          cp rust/target/release/presence5-cli dist/presence5-linux-cli
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: presence5-linux
+          path: dist/*
+          if-no-files-found: error
+
+  # The same for Windows, built on Linux with the MinGW toolchain.
+  windows:
+    name: Build (windows)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust and the Windows toolchain
+        run: |
+          sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
+          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-gnu
+          rustup default stable
+
+      - name: Build
+        run: cargo build --release --locked --manifest-path rust/Cargo.toml --features app --bins --target x86_64-pc-windows-gnu
+
+      - name: Collect
+        run: |
+          mkdir -p dist
+          cp rust/target/x86_64-pc-windows-gnu/release/presence5-app.exe dist/presence5-windows-gui.exe
+          cp rust/target/x86_64-pc-windows-gnu/release/presence5-cli.exe dist/presence5-windows-cli.exe
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: presence5-windows
+          path: dist/*
+          if-no-files-found: error
+
+  payload:
+    name: Build (payload)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the compiler
+        run: sudo apt-get update && sudo apt-get install -y clang-18 lld-18 llvm-18 make unzip
+
+      - name: Get the PS5 payload SDK
+        run: |
+          curl -sSL -o sdk.zip https://github.com/ps5-payload-dev/sdk/releases/latest/download/ps5-payload-sdk.zip
+          sudo unzip -q sdk.zip -d /opt
+
+      - name: Build presence.elf
+        run: make -C payload PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: presence5-payload
+          path: payload/presence.elf
+          if-no-files-found: error
+
+  release:
+    name: Draft release
+    needs: [linux, windows, payload]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      # A draft, so the notes can be written before it goes public.
+      - uses: softprops/action-gh-release@v3
+        with:
+          draft: true
+          prerelease: ${{ contains(github.ref_name, 'beta') }}
+          generate_release_notes: true
+          files: dist/*

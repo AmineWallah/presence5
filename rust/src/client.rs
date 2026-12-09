@@ -23,10 +23,9 @@ pub const PAYLOAD_PORT: u16 = 8000;
 /// The PlayStation logo Discord shows. Discord can only show pictures from a
 /// public web address; the first of these that loads is used.
 pub const CONSOLE_IMAGES: &[&str] = &[
-    "https://raw.githubusercontent.com/3SXOPE/PS5-Rich-Presence-for-Discord/main/assets/ps-logo.png",
-    // The project's earlier name (GitHub forwards it), then the original project.
-    "https://raw.githubusercontent.com/3SXOPE/presence5/main/assets/ps-logo.png",
     "https://raw.githubusercontent.com/AmineWallah/presence5/main/assets/ps-logo.png",
+    // Until the logo is in the repository above: the copy in 3SXOPE's fork.
+    "https://raw.githubusercontent.com/3SXOPE/PS5-Rich-Presence-for-Discord/main/assets/ps-logo.png",
     // The same white-on-black look, drawn from the Simple Icons PlayStation mark
     // by the images.weserv.nl image service.
     "https://images.weserv.nl/?url=cdn.simpleicons.org/playstation/white&w=360&h=360&fit=contain&cbg=black&bg=black&output=png",
@@ -255,6 +254,13 @@ impl PresenceClient {
             info = lookup_ps4_title(title_id);
             source = "metadata service".into();
         }
+        // 3. PROSPEROPatches (PS5) / ORBISPatches (PS4), for a name the Sony
+        //    services didn't give.
+        if info.is_none() {
+            log::debug!("no title info for {title_id}, trying the patch sites");
+            info = crate::patchsites::lookup(title_id);
+            source = "patch site".into();
+        }
 
         // Artwork, by the name found above, and whether it's homebrew.
         if let Some(found) = info.clone() {
@@ -295,7 +301,7 @@ impl PresenceClient {
     /// SteamGridDB key is looked up again once one is set. "v3": covers found
     /// before homebrew and its kinds were told apart are looked up again.
     fn art_settings(&self) -> String {
-        format!("v3,sgdb={},{}", self.sgdb_key.is_some(), self.art_kind)
+        format!("v4,sgdb={},{}", self.sgdb_key.is_some(), self.art_kind)
     }
 
     /// The cover for a title, where it came from, and (for homebrew) "app" or
@@ -354,7 +360,7 @@ impl PresenceClient {
                 }
             }
             if art.url.is_none() && kind.is_none() {
-                art = self.retail_art(info, param);
+                art = self.retail_art(title_id, info, param);
             } else if art.url.is_none() {
                 log::info!(
                     "{} is homebrew: not matching it by name (the console's icon is used with --upload-covers)",
@@ -382,9 +388,9 @@ impl PresenceClient {
         Art { kind, ..Art::none() }
     }
 
-    /// Discord's game list, SteamGridDB, the Store, Wikipedia: the first with a
-    /// picture Discord can load (covers it couldn't are skipped).
-    fn retail_art(&mut self, info: &TitleInfo, param: Option<&Value>) -> Art {
+    /// Discord's game list, SteamGridDB, the Store, the patch sites, Wikipedia:
+    /// the first with a picture Discord can load (covers it couldn't are skipped).
+    fn retail_art(&mut self, title_id: &str, info: &TitleInfo, param: Option<&Value>) -> Art {
         let usable = |covers: &CoverCache, url: Option<String>| url.filter(|u| !covers.failed(u));
         if let Some(url) = usable(&self.covers, self.games.icon_url(&info.name)) {
             return Art::found(&url, "Discord");
@@ -402,6 +408,15 @@ impl PresenceClient {
         };
         if let Some(url) = usable(&self.covers, store) {
             return Art::found(&url, "store");
+        }
+        // PROSPEROPatches (PS5) / ORBISPatches (PS4): the game's icon by title
+        // ID, then the same game under another region's title ID, by name.
+        let by_id = crate::patchsites::lookup(title_id).and_then(|t| t.image_url);
+        if let Some(url) = usable(&self.covers, by_id) {
+            return Art::found(&url, "patch site");
+        }
+        if let Some(url) = usable(&self.covers, crate::patchsites::find_icon_by_name(title_id, &info.name)) {
+            return Art::found(&url, "patch site, matched by name");
         }
         if let Some(url) = usable(&self.covers, media::wikipedia_game_cover(&info.name)) {
             return Art::found(&url, "Wikipedia");
@@ -439,6 +454,11 @@ impl PresenceClient {
             .map(|u| Art::found(&u, "store"))
             .unwrap_or(Art::none()),
             "wikipedia" => media::wikipedia_game_cover(&info.name).map(|u| Art::found(&u, "Wikipedia")).unwrap_or(Art::none()),
+            "patches" => crate::patchsites::lookup(title_id)
+                .and_then(|t| t.image_url)
+                .or_else(|| crate::patchsites::find_icon_by_name(title_id, &info.name))
+                .map(|u| Art::found(&u, "patch site"))
+                .unwrap_or(Art::none()),
             "console" => {
                 let settings = self.art_settings();
                 if let Some(e) = self.covers.get(title_id, &settings, now()).cloned().filter(Entry::uploaded) {

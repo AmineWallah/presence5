@@ -1,4 +1,4 @@
-//! PS5 Rich Presence: shows what your PS5 is playing on your Discord profile.
+//! presence5: shows what your PS5 is playing on your Discord profile.
 //! This is the command-line version.
 
 use presence5::{apps, artwork, client, covers, discord_ipc, logger};
@@ -28,7 +28,7 @@ struct Args {
 }
 
 fn usage() -> String {
-    "usage: ps5-rich-presence-cli [-h] [--version] [--poster-test NAME] [--discord PATH] [--interval INTERVAL] [--no-menu]\n                 \
+    "usage: presence5-cli [-h] [--version] [--poster-test NAME] [--discord PATH] [--interval INTERVAL] [--no-menu]\n                 \
      [--sgdb-key KEY] [--art {logo,icon,cover}] [--tmdb-key KEY] [--no-firmware] [--show LIST]\n                 \
      [--logo-url URL] [--upload-covers] [--forget-covers]\n                 \
      [--app-cover TITLEID=SOURCE] [--app-kind TITLEID=KIND] [--app-settings] [--verbose] [ps5_ip]"
@@ -38,7 +38,7 @@ fn usage() -> String {
 fn help() -> String {
     let known: Vec<&str> = SETUP_ITEMS.iter().map(|(name, _)| *name).collect();
     format!(
-        "{}\n\nPS5 Rich Presence: Discord Rich Presence for PlayStation 5 game activity display\n\n\
+        "{}\n\nA Discord Rich Presence client for PlayStation 5 game activity display\n\n\
 positional arguments:\n  ps5_ip                Target PS5 IP Address (e.g, 192.168.1.1)\n\n\
 options:\n  -h, --help            show this help message and exit\n  \
 --version             show program's version number and exit\n  \
@@ -71,7 +71,7 @@ of a picture. Saved; auto goes back to the usual order. Example: --app-cover PPS
 }
 
 fn fail(message: &str) -> ! {
-    eprintln!("{}\nps5-rich-presence-cli: error: {message}", usage());
+    eprintln!("{}\npresence5-cli: error: {message}", usage());
     exit(2);
 }
 
@@ -111,7 +111,7 @@ fn parse_args() -> Args {
                 exit(0);
             }
             "--version" => {
-                println!("PS5 Rich Presence {VERSION}");
+                println!("presence5 {VERSION}");
                 exit(0);
             }
             "--poster-test" => args.poster_test = Some(value("--poster-test")),

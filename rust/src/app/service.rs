@@ -171,7 +171,7 @@ pub fn run(background: bool) {
 
     let started = settings.auto_start && settings.valid_ip().is_some();
     if started {
-        log::info!("starting by itself (\"Start sharing as soon as it opens\" is on)");
+        log::info!("starting by itself (\"Start sharing as soon as presence5 opens\" is on)");
         shared.send(EngineCmd::Start(settings));
     }
     // Opened at login and sharing: stay in the tray. Otherwise show the window.

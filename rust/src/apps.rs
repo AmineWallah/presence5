@@ -18,6 +18,7 @@ pub const COVER_SOURCES: &[(&str, &str)] = &[
     ("steamgriddb", "SteamGridDB (needs a key)"),
     ("store", "the PlayStation Store"),
     ("wikipedia", "the game's Wikipedia article"),
+    ("patches", "PROSPEROPatches (PS5) / ORBISPatches (PS4)"),
     ("none", "no cover: the PlayStation logo"),
 ];
 

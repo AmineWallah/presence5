@@ -1,4 +1,4 @@
-//! PS5 Rich Presence: shows what your PS5 is playing on your Discord profile.
+//! presence5: shows what your PS5 is playing on your Discord profile.
 //! This is the app: a window for the settings, and a tray icon that keeps
 //! presence5 running in the background.
 //!

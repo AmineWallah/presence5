@@ -11,7 +11,8 @@ use std::time::Duration;
 use ureq::tls::{parse_pem, PemItem, RootCerts, TlsConfig};
 use ureq::Agent;
 
-pub const USER_AGENT: &str = "PS5-Rich-Presence (Discord Rich Presence for PS5; +https://github.com/3SXOPE/PS5-Rich-Presence-for-Discord)";
+// Some sites (the patch sites' CDN) turn away agents that don't look like a browser.
+pub const USER_AGENT: &str = "Mozilla/5.0 (compatible; presence5; +https://github.com/AmineWallah/presence5)";
 
 /// Why a request didn't give an answer.
 #[derive(Debug)]

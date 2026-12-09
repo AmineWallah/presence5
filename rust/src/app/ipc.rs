@@ -145,7 +145,7 @@ impl Client {
         self.stream.write_all(line.as_bytes())?;
         let mut answer = String::new();
         if self.reader.read_line(&mut answer)? == 0 {
-            return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "PS5 Rich Presence closed the connection"));
+            return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "presence5 closed the connection"));
         }
         serde_json::from_str(&answer).map_err(std::io::Error::other)
     }
