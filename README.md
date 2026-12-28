@@ -12,7 +12,7 @@ on your PC, asks the payload every few seconds, and passes the result to your lo
 
 ## Setup
 
-Please note that this has only been tested on firmware 13.60, CachyOS and Windows 11. I will be
+Please note that this has only been tested on firmware 13.60 and 14.40, CachyOS and Windows 11. I will be
 more than happy to fix any issues that come up, so feel free to open one.
 
 ### What you will need
@@ -95,6 +95,10 @@ available, it keeps retrying until they are.
 
 You need the [PS5 Payload SDK](https://github.com/ps5-payload-dev/sdk) installed, with the
 `PS5_PAYLOAD_SDK` environment variable pointing at it.
+
+The SDK has to know the console's firmware, or the payload exits before it starts, without any
+notification. Firmware 14.40 and 14.42 need an SDK built from its `master` branch, since v0.50 does
+not include them.
 
 ```sh
 export PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
